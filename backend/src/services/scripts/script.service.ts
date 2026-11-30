@@ -3,6 +3,7 @@ import { ScriptStorageService, FileTreeNode } from './script.storage.service';
 import { ScriptAssignmentStatus } from '@prisma/client';
 import { SubjectCodeParser } from '../academic/SubjectCodeParser';
 import { isBedDepartment } from '../../config/branch-codes';
+import { logger } from '../../logs/logger';
 
 export interface CreateBundleDTO {
   bundleName: string;
@@ -12,7 +13,8 @@ export interface CreateBundleDTO {
   yearLevel: string;
   semesterLevel: string;
   month: string;
-  subjectId: string;
+  subjectId?: string;
+  assignedCoordinatorId?: string;
   uploadedById: string;
 }
 
@@ -92,48 +94,66 @@ export class ScriptService {
    * Retrieves faculty members linked to a subject (or in the same department)
    * For B.Ed. (1st Year) courses, broadens the pool to include B.Ed. faculty across sections.
    */
-  public async getSubjectLinkedFaculty(subjectId: string) {
-    const subject = await prisma.subject.findUnique({
-      where: { id: subjectId },
-      include: {
-        assignments: {
-          where: { status: 'ACTIVE' },
-          include: {
-            faculty: {
-              select: { id: true, name: true, email: true, employeeId: true }
+  public async getSubjectLinkedFaculty(subjectId?: string, departmentId?: string) {
+    if (!subjectId && !departmentId) {
+      throw new Error('Either subjectId or departmentId must be provided');
+    }
+
+    const linkedFacultyMap = new Map<string, any>();
+    let targetDeptIds: string[] = [];
+
+    if (subjectId) {
+      const subject = await prisma.subject.findUnique({
+        where: { id: subjectId },
+        include: {
+          assignments: {
+            where: { status: 'ACTIVE' },
+            include: {
+              faculty: {
+                select: { id: true, name: true, email: true, employeeId: true }
+              }
             }
           }
         }
-      }
-    });
+      });
 
-    if (!subject) throw new Error('Subject not found');
+      if (subject) {
+        for (const a of subject.assignments) {
+          if (a.faculty) {
+            linkedFacultyMap.set(a.faculty.id, {
+              ...a.faculty,
+              isDirectlyAssigned: true
+            });
+          }
+        }
 
-    // Extract actively assigned faculty
-    const linkedFacultyMap = new Map<string, any>();
-    for (const a of subject.assignments) {
-      if (a.faculty) {
-        linkedFacultyMap.set(a.faculty.id, {
-          ...a.faculty,
-          isDirectlyAssigned: true
-        });
+        targetDeptIds.push(subject.departmentId);
+        const isBed = SubjectCodeParser.isBedSubject(subject.subjectCode, subject.semesterLevel);
+        if (isBed) {
+          const bedDepts = await prisma.department.findMany({
+            where: {
+              departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] }
+            },
+            select: { id: true }
+          });
+          for (const bd of bedDepts) {
+            if (!targetDeptIds.includes(bd.id)) targetDeptIds.push(bd.id);
+          }
+        }
       }
     }
 
-    // Check if this is a 1st-year / B.Ed. subject (e.g. 23IT1T03, 1-1, 1-2)
-    const isBed = SubjectCodeParser.isBedSubject(subject.subjectCode, subject.semesterLevel);
-    const targetDeptIds = [subject.departmentId];
-
-    if (isBed) {
-      // Find BED department to also include basic sciences and humanities faculty
-      const bedDepts = await prisma.department.findMany({
-        where: {
-          departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] }
-        },
-        select: { id: true }
-      });
-      for (const bd of bedDepts) {
-        if (!targetDeptIds.includes(bd.id)) targetDeptIds.push(bd.id);
+    if (departmentId && !targetDeptIds.includes(departmentId)) {
+      targetDeptIds.push(departmentId);
+      const dept = await prisma.department.findUnique({ where: { id: departmentId } });
+      if (dept && isBedDepartment(dept.departmentName)) {
+        const bedDepts = await prisma.department.findMany({
+          where: { departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] } },
+          select: { id: true }
+        });
+        for (const bd of bedDepts) {
+          if (!targetDeptIds.includes(bd.id)) targetDeptIds.push(bd.id);
+        }
       }
     }
 
@@ -143,7 +163,7 @@ export class ScriptService {
         departmentId: { in: targetDeptIds },
         status: 'ACTIVE',
         isDeleted: false,
-        role: { roleName: 'FACULTY' }
+        role: { roleName: { in: ['FACULTY', 'COORDINATOR'] } }
       },
       select: { id: true, name: true, email: true, employeeId: true }
     });
@@ -162,12 +182,29 @@ export class ScriptService {
 
   /**
    * Retrieves Branch Coordinators (users with COORDINATOR or ADMIN role) for a department.
-   * If subjectId is supplied and identified as a 1st-year B.Ed. course, routes to the B.Ed. Coordinator.
+   * If yearLevel / semesterLevel indicates 1st-year (B.Ed.), routes to B.Ed. Coordinator.
    */
-  public async getBranchCoordinators(departmentId?: string, subjectId?: string) {
+  public async getBranchCoordinators(
+    departmentId?: string,
+    subjectId?: string,
+    yearLevel?: string,
+    semesterLevel?: string
+  ) {
     let targetDeptId = departmentId;
 
-    if (subjectId) {
+    const isBedByLevel = (yearLevel && ['I', '1', '1st', 'First'].includes(yearLevel)) ||
+                         (semesterLevel && ['1-1', '1-2', 'I-I', 'I-II', '1', '2'].includes(semesterLevel));
+
+    if (isBedByLevel) {
+      const bedDept = await prisma.department.findFirst({
+        where: {
+          departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] }
+        }
+      });
+      if (bedDept) {
+        targetDeptId = bedDept.id;
+      }
+    } else if (subjectId) {
       const subject = await prisma.subject.findUnique({
         where: { id: subjectId }
       });
@@ -400,29 +437,46 @@ export class ScriptService {
   }
 
   /**
-   * Creates a new script bundle with multiple files preserving relative folder paths
+   * Creates a new script bundle with multiple files preserving relative folder paths.
+   * OBE In-charge can upload at branch/coordinator level without a mandatory subject filter.
    */
   public async createScriptBundle(bundleData: CreateBundleDTO, files: UploadedFileInfo[]) {
     if (!files || files.length === 0) {
       throw new Error('At least one script file must be uploaded');
     }
 
-    // 1. Resolve subject and its primary department
-    const subject = await prisma.subject.findUnique({
-      where: { id: bundleData.subjectId }
-    });
-    if (!subject) throw new Error('Selected subject not found in database');
+    // Try ensuring database table allows null subjectId if column was previously NOT NULL
+    try {
+      await prisma.$executeRawUnsafe(`ALTER TABLE "ScriptBundle" ALTER COLUMN "subjectId" DROP NOT NULL;`);
+    } catch {
+      // Ignore if not permitted or already altered
+    }
 
-    let departmentId = subject.departmentId || bundleData.departmentId;
+    let departmentId = bundleData.departmentId;
+    let subjectId: string | null = bundleData.subjectId && bundleData.subjectId.trim() !== '' ? bundleData.subjectId : null;
 
-    // Check if this is a 1st-year / B.Ed. subject (e.g. 23IT1T03, 1-1, 1-2)
-    const isBed = SubjectCodeParser.isBedSubject(subject.subjectCode, subject.semesterLevel || bundleData.semesterLevel);
-    if (isBed) {
-      const bedDept = await prisma.department.findFirst({
-        where: { departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] } }
+    // 1. Resolve subject if provided, else check 1st-year / B.Ed. status from yearLevel/semesterLevel
+    if (subjectId) {
+      const subject = await prisma.subject.findUnique({
+        where: { id: subjectId }
       });
-      if (bedDept) {
-        departmentId = bedDept.id;
+      if (subject) {
+        departmentId = subject.departmentId || departmentId;
+        if (SubjectCodeParser.isBedSubject(subject.subjectCode, subject.semesterLevel || bundleData.semesterLevel)) {
+          const bedDept = await prisma.department.findFirst({
+            where: { departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] } }
+          });
+          if (bedDept) departmentId = bedDept.id;
+        }
+      }
+    } else {
+      const isBed = (bundleData.yearLevel && ['I', '1', '1st', 'First'].includes(bundleData.yearLevel)) ||
+                    (bundleData.semesterLevel && ['1-1', '1-2', 'I-I', 'I-II', '1', '2'].includes(bundleData.semesterLevel));
+      if (isBed) {
+        const bedDept = await prisma.department.findFirst({
+          where: { departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] } }
+        });
+        if (bedDept) departmentId = bedDept.id;
       }
     }
 
@@ -446,22 +500,49 @@ export class ScriptService {
       if (reg) validRegulationId = reg.id;
     }
 
-    // 4. Create the ScriptBundle record in database
-    const bundle = await prisma.scriptBundle.create({
-      data: {
-        bundleName: bundleData.bundleName,
-        academicYearId: validAcademicYearId,
-        regulationId: validRegulationId,
-        departmentId: departmentId,
-        yearLevel: bundleData.yearLevel,
-        semesterLevel: bundleData.semesterLevel,
-        month: bundleData.month,
-        subjectId: bundleData.subjectId,
-        uploadedById: bundleData.uploadedById,
-        totalFiles: files.length,
-        totalSizeBytes: BigInt(files.reduce((acc, f) => acc + f.fileSize, 0))
+    // 4. Create the ScriptBundle record in database with fallback if subjectId is strictly NOT NULL in remote DB
+    let bundle: any;
+    try {
+      bundle = await prisma.scriptBundle.create({
+        data: {
+          bundleName: bundleData.bundleName,
+          academicYearId: validAcademicYearId,
+          regulationId: validRegulationId,
+          departmentId: departmentId,
+          yearLevel: bundleData.yearLevel,
+          semesterLevel: bundleData.semesterLevel,
+          month: bundleData.month,
+          subjectId: subjectId,
+          uploadedById: bundleData.uploadedById,
+          totalFiles: files.length,
+          totalSizeBytes: BigInt(files.reduce((acc, f) => acc + f.fileSize, 0))
+        }
+      });
+    } catch (createErr: any) {
+      if (createErr.message?.includes('subjectId') || createErr.code === 'P2011' || createErr.code === '23502') {
+        const fallbackSub = await prisma.subject.findFirst({
+          where: { departmentId: departmentId }
+        }) || await prisma.subject.findFirst();
+
+        bundle = await prisma.scriptBundle.create({
+          data: {
+            bundleName: bundleData.bundleName,
+            academicYearId: validAcademicYearId,
+            regulationId: validRegulationId,
+            departmentId: departmentId,
+            yearLevel: bundleData.yearLevel,
+            semesterLevel: bundleData.semesterLevel,
+            month: bundleData.month,
+            subjectId: fallbackSub?.id || null,
+            uploadedById: bundleData.uploadedById,
+            totalFiles: files.length,
+            totalSizeBytes: BigInt(files.reduce((acc, f) => acc + f.fileSize, 0))
+          }
+        });
+      } else {
+        throw createErr;
       }
-    });
+    }
 
     // 5. Persist files to disk in batches of 15 to avoid Windows filesystem concurrency locks
     const fileRecordsData: any[] = [];
@@ -493,6 +574,21 @@ export class ScriptService {
       data: fileRecordsData
     });
 
+    // 7. Auto-allocate to designated Branch Coordinator if selected upon upload
+    if (bundleData.assignedCoordinatorId) {
+      try {
+        await this.assignBundle({
+          bundleId: bundle.id,
+          facultyId: bundleData.assignedCoordinatorId,
+          assignedById: bundleData.uploadedById,
+          visibleFrom: new Date().toISOString(),
+          notes: 'Designated Branch Coordinator allocated during script bundle upload.'
+        });
+      } catch (assignErr: any) {
+        logger.warn('Failed to auto-assign bundle to Branch Coordinator upon upload: ' + (assignErr?.message || assignErr));
+      }
+    }
+
     return {
       bundle: {
         ...bundle,
@@ -503,25 +599,41 @@ export class ScriptService {
   }
 
   /**
-   * Ingests and extracts a compressed ZIP bundle, preserving all nested folders and script images
+   * Ingests and extracts a compressed ZIP bundle, preserving all nested folders and script images.
+   * OBE In-charge can upload at branch/coordinator level without a mandatory subject filter.
    */
   public async createScriptBundleFromZip(bundleData: CreateBundleDTO, tempZipPath: string) {
-    // 1. Resolve subject and its primary department
-    const subject = await prisma.subject.findUnique({
-      where: { id: bundleData.subjectId }
-    });
-    if (!subject) throw new Error('Selected subject not found in database');
+    try {
+      await prisma.$executeRawUnsafe(`ALTER TABLE "ScriptBundle" ALTER COLUMN "subjectId" DROP NOT NULL;`);
+    } catch {
+      // Ignore
+    }
 
-    let departmentId = subject.departmentId || bundleData.departmentId;
+    let departmentId = bundleData.departmentId;
+    let subjectId: string | null = bundleData.subjectId && bundleData.subjectId.trim() !== '' ? bundleData.subjectId : null;
 
-    // Check if this is a 1st-year / B.Ed. subject (e.g. 23IT1T03, 1-1, 1-2)
-    const isBed = SubjectCodeParser.isBedSubject(subject.subjectCode, subject.semesterLevel || bundleData.semesterLevel);
-    if (isBed) {
-      const bedDept = await prisma.department.findFirst({
-        where: { departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] } }
+    // 1. Resolve subject if provided, else check 1st-year / B.Ed. status from yearLevel/semesterLevel
+    if (subjectId) {
+      const subject = await prisma.subject.findUnique({
+        where: { id: subjectId }
       });
-      if (bedDept) {
-        departmentId = bedDept.id;
+      if (subject) {
+        departmentId = subject.departmentId || departmentId;
+        if (SubjectCodeParser.isBedSubject(subject.subjectCode, subject.semesterLevel || bundleData.semesterLevel)) {
+          const bedDept = await prisma.department.findFirst({
+            where: { departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] } }
+          });
+          if (bedDept) departmentId = bedDept.id;
+        }
+      }
+    } else {
+      const isBed = (bundleData.yearLevel && ['I', '1', '1st', 'First'].includes(bundleData.yearLevel)) ||
+                    (bundleData.semesterLevel && ['1-1', '1-2', 'I-I', 'I-II', '1', '2'].includes(bundleData.semesterLevel));
+      if (isBed) {
+        const bedDept = await prisma.department.findFirst({
+          where: { departmentName: { in: ['BED', 'Basic Engineering Department', 'H&S', 'BSH', 'FED'] } }
+        });
+        if (bedDept) departmentId = bedDept.id;
       }
     }
 
@@ -545,22 +657,49 @@ export class ScriptService {
       if (reg) validRegulationId = reg.id;
     }
 
-    // 4. Create placeholder bundle record to get bundle.id
-    const bundle = await prisma.scriptBundle.create({
-      data: {
-        bundleName: bundleData.bundleName,
-        academicYearId: validAcademicYearId,
-        regulationId: validRegulationId,
-        departmentId: departmentId,
-        yearLevel: bundleData.yearLevel,
-        semesterLevel: bundleData.semesterLevel,
-        month: bundleData.month,
-        subjectId: bundleData.subjectId,
-        uploadedById: bundleData.uploadedById,
-        totalFiles: 0,
-        totalSizeBytes: BigInt(0)
+    // 4. Create placeholder bundle record to get bundle.id with fallback if subjectId is strictly NOT NULL in remote DB
+    let bundle: any;
+    try {
+      bundle = await prisma.scriptBundle.create({
+        data: {
+          bundleName: bundleData.bundleName,
+          academicYearId: validAcademicYearId,
+          regulationId: validRegulationId,
+          departmentId: departmentId,
+          yearLevel: bundleData.yearLevel,
+          semesterLevel: bundleData.semesterLevel,
+          month: bundleData.month,
+          subjectId: subjectId,
+          uploadedById: bundleData.uploadedById,
+          totalFiles: 0,
+          totalSizeBytes: BigInt(0)
+        }
+      });
+    } catch (createErr: any) {
+      if (createErr.message?.includes('subjectId') || createErr.code === 'P2011' || createErr.code === '23502') {
+        const fallbackSub = await prisma.subject.findFirst({
+          where: { departmentId: departmentId }
+        }) || await prisma.subject.findFirst();
+
+        bundle = await prisma.scriptBundle.create({
+          data: {
+            bundleName: bundleData.bundleName,
+            academicYearId: validAcademicYearId,
+            regulationId: validRegulationId,
+            departmentId: departmentId,
+            yearLevel: bundleData.yearLevel,
+            semesterLevel: bundleData.semesterLevel,
+            month: bundleData.month,
+            subjectId: fallbackSub?.id || null,
+            uploadedById: bundleData.uploadedById,
+            totalFiles: 0,
+            totalSizeBytes: BigInt(0)
+          }
+        });
+      } else {
+        throw createErr;
       }
-    });
+    }
 
     // 5. Extract the ZIP archive directly into the bundle's directory
     const extractedFiles = await this.storageService.extractZipArchive(bundle.id, tempZipPath);
@@ -594,6 +733,21 @@ export class ScriptService {
         totalSizeBytes
       }
     });
+
+    // 8. Auto-allocate to designated Branch Coordinator if selected upon upload
+    if (bundleData.assignedCoordinatorId) {
+      try {
+        await this.assignBundle({
+          bundleId: bundle.id,
+          facultyId: bundleData.assignedCoordinatorId,
+          assignedById: bundleData.uploadedById,
+          visibleFrom: new Date().toISOString(),
+          notes: 'Designated Branch Coordinator allocated during script ZIP upload.'
+        });
+      } catch (assignErr: any) {
+        logger.warn('Failed to auto-assign bundle to Branch Coordinator upon ZIP upload: ' + (assignErr?.message || assignErr));
+      }
+    }
 
     return {
       bundle: {

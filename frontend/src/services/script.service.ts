@@ -30,21 +30,26 @@ export const scriptService = {
   },
 
   /**
-   * Retrieves faculty linked to the specified subject
+   * Retrieves faculty linked to the specified subject or department
    */
-  async getSubjectFaculty(subjectId: string): Promise<any[]> {
-    const res = await api.fetch(`/scripts/subjects/${subjectId}/faculty`);
-    if (!res.ok) throw new Error('Failed to load subject faculty');
+  async getSubjectFaculty(subjectId?: string, departmentId?: string): Promise<any[]> {
+    const query = new URLSearchParams();
+    if (departmentId) query.append('departmentId', departmentId);
+    const targetId = subjectId || 'general';
+    const res = await api.fetch(`/scripts/subjects/${targetId}/faculty?${query.toString()}`);
+    if (!res.ok) throw new Error('Failed to load faculty');
     return res.json();
   },
 
   /**
-   * Retrieves branch coordinators for a department (or B.Ed. coordinator if subject is 1st-year)
+   * Retrieves branch coordinators for a department (or B.Ed. coordinator if 1st-year)
    */
-  async getBranchCoordinators(departmentId?: string, subjectId?: string): Promise<any[]> {
+  async getBranchCoordinators(departmentId?: string, subjectId?: string, yearLevel?: string, semesterLevel?: string): Promise<any[]> {
     const query = new URLSearchParams();
     if (departmentId) query.append('departmentId', departmentId);
     if (subjectId) query.append('subjectId', subjectId);
+    if (yearLevel) query.append('yearLevel', yearLevel);
+    if (semesterLevel) query.append('semesterLevel', semesterLevel);
     const res = await api.fetch(`/scripts/branch-coordinators?${query.toString()}`);
     if (!res.ok) throw new Error('Failed to load branch coordinators');
     return res.json();

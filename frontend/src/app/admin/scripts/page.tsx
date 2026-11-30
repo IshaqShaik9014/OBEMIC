@@ -65,7 +65,7 @@ export default function BranchScriptsPage() {
     setNotes(bundle.subjectCoordinatorAssignment?.notes || '');
 
     try {
-      const facultyList = await scriptService.getSubjectFaculty(bundle.subject.id);
+      const facultyList = await scriptService.getSubjectFaculty(bundle.subject?.id, bundle.department?.id);
       setSubjectFaculty(facultyList);
       if (facultyList.length > 0) {
         setSelectedFacultyId(bundle.subjectCoordinatorAssignment?.facultyId || facultyList[0].id);
@@ -198,7 +198,7 @@ export default function BranchScriptsPage() {
                   {/* Subject badge & date */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px' }}>
                     <span style={{ background: '#EFF6FF', color: '#2563EB', padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 700 }}>
-                      [{bundle.subject.subjectCode}] {bundle.subject.subjectName}
+                      {bundle.subject ? `[${bundle.subject.subjectCode}] ${bundle.subject.subjectName}` : `${bundle.department?.departmentName || 'Branch Scripts'}`}
                     </span>
                     <span style={{ fontSize: '0.78rem', color: '#64748B' }}>
                       {bundle.month}
@@ -300,7 +300,7 @@ export default function BranchScriptsPage() {
                   Assign to Subject Coordinator
                 </h3>
                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: '#64748B' }}>
-                  [{assigningBundle.subject.subjectCode}] {assigningBundle.subject.subjectName} &bull; {assigningBundle.yearLevel} ({assigningBundle.semesterLevel})
+                  {assigningBundle.subject ? `[${assigningBundle.subject.subjectCode}] ${assigningBundle.subject.subjectName} • ` : `${assigningBundle.department?.departmentName || 'Branch Scripts'} • `}{assigningBundle.yearLevel} ({assigningBundle.semesterLevel})
                 </p>
               </div>
               <button
@@ -444,7 +444,7 @@ export default function BranchScriptsPage() {
                   Bundle Folder Hierarchy: {inspectBundle.bundleName}
                 </h3>
                 <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: '#64748B' }}>
-                  [{inspectBundle.subject.subjectCode}] {inspectBundle.subject.subjectName} &bull; {inspectBundle.totalFiles} files
+                  {inspectBundle.subject ? `[${inspectBundle.subject.subjectCode}] ${inspectBundle.subject.subjectName} • ` : `${inspectBundle.department?.departmentName || 'Branch Scripts'} • `}{inspectBundle.totalFiles} files
                 </p>
               </div>
               <button

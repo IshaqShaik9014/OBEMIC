@@ -26,11 +26,11 @@ export interface ScriptBundle {
   totalFiles: number;
   totalSizeBytes: string;
   createdAt: string;
-  subject: {
+  subject?: {
     id: string;
     subjectCode: string;
     subjectName: string;
-  };
+  } | null;
   department: {
     id: string;
     departmentName: string;

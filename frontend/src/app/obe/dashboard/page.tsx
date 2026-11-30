@@ -85,6 +85,8 @@ function ObeDashboardContent() {
   const [assignBundleId, setAssignBundleId] = useState('');
   const [branchCoordinators, setBranchCoordinators] = useState<any[]>([]);
   const [selectedCoordinatorId, setSelectedCoordinatorId] = useState('');
+  const [uploadCoordinatorId, setUploadCoordinatorId] = useState('');
+  const [uploadCoordinators, setUploadCoordinators] = useState<any[]>([]);
   const [assignNotes, setAssignNotes] = useState('');
   const [isAssigning, setIsAssigning] = useState(false);
   const [assignMessage, setAssignMessage] = useState('');
@@ -147,6 +149,34 @@ function ObeDashboardContent() {
     fetchSubjects();
   }, [selectedDepartment, selectedRegulation, selectedSemesterLevel]);
 
+  // Fetch Branch Coordinators for the upload panel when department, year, or semester changes
+  useEffect(() => {
+    async function fetchCoordinatorsForUpload() {
+      if (!selectedDepartment) {
+        setUploadCoordinators([]);
+        setUploadCoordinatorId('');
+        return;
+      }
+      try {
+        const coords = await scriptService.getBranchCoordinators(
+          selectedDepartment,
+          undefined,
+          selectedYearLevel,
+          selectedSemesterLevel
+        );
+        setUploadCoordinators(coords);
+        if (coords.length > 0) {
+          setUploadCoordinatorId(coords[0].id);
+        } else {
+          setUploadCoordinatorId('');
+        }
+      } catch (err) {
+        console.error('Failed to fetch branch coordinators for upload:', err);
+      }
+    }
+    fetchCoordinatorsForUpload();
+  }, [selectedDepartment, selectedYearLevel, selectedSemesterLevel]);
+
   // When a bundle is selected in Assign tab, fetch Branch Coordinators for that department
   useEffect(() => {
     async function fetchCoordinatorsForBundle() {
@@ -157,7 +187,12 @@ function ObeDashboardContent() {
       const bundle = bundles.find(b => b.id === assignBundleId);
       if (bundle && bundle.department) {
         try {
-          const coords = await scriptService.getBranchCoordinators(bundle.department.id, bundle.subject?.id);
+          const coords = await scriptService.getBranchCoordinators(
+            bundle.department.id,
+            bundle.subject?.id,
+            bundle.yearLevel,
+            bundle.semesterLevel
+          );
           setBranchCoordinators(coords);
           if (coords.length > 0) setSelectedCoordinatorId(coords[0].id);
         } catch (err) {
@@ -239,11 +274,12 @@ function ObeDashboardContent() {
     setPreviewTree(root.children || []);
   };
 
-  // Submit Script Bundle Upload
+  // Submit Script Bundle Upload (without mandatory subject filter)
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSubjectId) {
-      alert('Please select a subject from the database first.');
+
+    if (!selectedDepartment) {
+      alert('Please select a Branch / Department.');
       return;
     }
 
@@ -267,18 +303,15 @@ function ObeDashboardContent() {
     setUploadSuccessMessage('');
 
     try {
-      const chosenSub = subjects.find(s => s.id === selectedSubjectId);
-      const effectiveDeptId = chosenSub?.departmentId || selectedDepartment;
-
       const formData = new FormData();
       formData.append('bundleName', bundleName);
       formData.append('academicYearId', selectedAcademicYear);
       if (selectedRegulation) formData.append('regulationId', selectedRegulation);
-      formData.append('departmentId', effectiveDeptId);
+      formData.append('departmentId', selectedDepartment);
       formData.append('yearLevel', selectedYearLevel);
       formData.append('semesterLevel', selectedSemesterLevel);
       formData.append('month', selectedMonth);
-      formData.append('subjectId', selectedSubjectId);
+      if (uploadCoordinatorId) formData.append('assignedCoordinatorId', uploadCoordinatorId);
 
       if (uploadMode === 'zip' && selectedZipFile) {
         formData.append('isZip', 'true');
@@ -609,7 +642,13 @@ function ObeDashboardContent() {
                             {b.bundleName}
                           </td>
                           <td style={{ padding: '12px 14px', fontSize: '0.85rem', color: '#475569' }}>
-                            <span style={{ fontWeight: 600, color: '#2563EB' }}>[{b.subject.subjectCode}]</span> {b.subject.subjectName}
+                            {b.subject ? (
+                              <>
+                                <span style={{ fontWeight: 600, color: '#2563EB' }}>[{b.subject.subjectCode}]</span> {b.subject.subjectName}
+                              </>
+                            ) : (
+                              <span style={{ color: '#64748B' }}>{b.department?.departmentName || 'Branch Scripts'}</span>
+                            )}
                           </td>
                           <td style={{ padding: '12px 14px', fontSize: '0.85rem', color: '#64748B' }}>
                             {b.totalFiles} files
@@ -758,39 +797,43 @@ function ObeDashboardContent() {
               </div>
             </div>
 
-            {/* Subject Dropdown directly synced with Database */}
+            {/* Designated Branch Coordinator (Direct Allocation upon Upload) */}
             <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid #E2E8F0' }}>
-              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#1E293B', textTransform: 'uppercase', marginBottom: '8px' }}>
-                Subject (Reflected from Database)
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#2563EB', textTransform: 'uppercase', marginBottom: '8px' }}>
+                Designated Branch Coordinator (Direct Allocation)
               </label>
-              {subjects.length === 0 ? (
-                <div style={{ padding: '12px 16px', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '8px', color: '#B45309', fontSize: '0.88rem' }}>
-                  ⚠️ No subjects found matching this branch and semester in the database. Try changing the Department or Semester above.
+              {uploadCoordinators.length === 0 ? (
+                <div style={{ padding: '12px 16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', color: '#64748B', fontSize: '0.88rem' }}>
+                  ℹ️ No Branch Coordinator registered yet for this branch. You can still upload the bundle now and allocate a coordinator later from the &quot;Assign Scripts&quot; tab.
                 </div>
               ) : (
                 <select
-                  value={selectedSubjectId}
-                  onChange={(e) => setSelectedSubjectId(e.target.value)}
+                  value={uploadCoordinatorId}
+                  onChange={(e) => setUploadCoordinatorId(e.target.value)}
                   style={{
                     width: '100%',
                     padding: '12px 16px',
-                    background: '#FFFFFF',
+                    background: '#EFF6FF',
                     border: '2px solid #3B82F6',
                     borderRadius: '8px',
-                    fontSize: '1rem',
+                    fontSize: '0.95rem',
                     fontWeight: 600,
                     color: '#0F172A',
                     outline: 'none',
                     cursor: 'pointer'
                   }}
                 >
-                  {subjects.map((sub) => (
-                    <option key={sub.id} value={sub.id}>
-                      [{sub.subjectCode}] {sub.subjectName} &bull; {sub.department?.departmentName}
+                  <option value="">-- Do Not Allocate Yet (Assign Later) --</option>
+                  {uploadCoordinators.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} &bull; {c.role?.roleName || 'COORDINATOR'} ({c.email}) {c.department?.departmentName ? `• ${c.department.departmentName}` : ''}
                     </option>
                   ))}
                 </select>
               )}
+              <span style={{ fontSize: '0.78rem', color: '#64748B', display: 'block', marginTop: '6px' }}>
+                Upload script bundles at branch/coordinator level. The Branch Coordinator inspects scans and delegates specific subjects to Subject Coordinators.
+              </span>
             </div>
           </Card>
 
@@ -1030,7 +1073,7 @@ function ObeDashboardContent() {
                     <option value="">-- Choose a Script Bundle --</option>
                     {bundles.map(b => (
                       <option key={b.id} value={b.id}>
-                        {b.bundleName} &bull; [{b.subject.subjectCode}] {b.subject.subjectName} &bull; {b.department?.departmentName} ({b.totalFiles} files)
+                        {b.bundleName} &bull; {b.subject ? `[${b.subject.subjectCode}] ${b.subject.subjectName} • ` : ''}{b.department?.departmentName} &bull; Sem {b.semesterLevel} ({b.totalFiles} files)
                       </option>
                     ))}
                   </select>
@@ -1103,7 +1146,7 @@ function ObeDashboardContent() {
               <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
                 <thead>
                   <tr style={{ borderBottom: '1.5px solid #E2E8F0', background: '#F8FAFC' }}>
-                    <th style={{ padding: '12px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Subject & Bundle</th>
+                    <th style={{ padding: '12px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Branch & Bundle</th>
                     <th style={{ padding: '12px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Branch Coordinator (Tier 1)</th>
                     <th style={{ padding: '12px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Subject Coordinator (Tier 2)</th>
                     <th style={{ padding: '12px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', textAlign: 'right' }}>Action</th>
@@ -1126,7 +1169,7 @@ function ObeDashboardContent() {
                           <td style={{ padding: '14px' }}>
                             <div style={{ fontWeight: 700, color: '#0F172A', fontSize: '0.92rem' }}>{bundle.bundleName}</div>
                             <div style={{ fontSize: '0.78rem', color: '#2563EB', fontWeight: 600 }}>
-                              [{bundle.subject.subjectCode}] {bundle.subject.subjectName} &bull; {bundle.department?.departmentName}
+                              {bundle.subject ? `[${bundle.subject.subjectCode}] ${bundle.subject.subjectName} • ` : ''}{bundle.department?.departmentName} &bull; Sem {bundle.semesterLevel}
                             </div>
                             <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{bundle.totalFiles} files</div>
                           </td>
@@ -1392,7 +1435,7 @@ function ObeDashboardContent() {
                   <Card key={bundle.id} glow>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
                       <span style={{ background: '#EFF6FF', color: '#2563EB', padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 700 }}>
-                        {bundle.subject.subjectCode}
+                        {bundle.subject?.subjectCode || bundle.department?.departmentName || 'Bundle'}
                       </span>
                       <span style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: 500 }}>
                         {new Date(bundle.createdAt).toLocaleDateString()}
@@ -1403,7 +1446,7 @@ function ObeDashboardContent() {
                       {bundle.bundleName}
                     </h3>
                     <p style={{ margin: '0 0 14px 0', fontSize: '0.88rem', color: '#475569', fontWeight: 500 }}>
-                      {bundle.subject.subjectName} &bull; {bundle.department?.departmentName}
+                      {bundle.subject ? `${bundle.subject.subjectName} • ` : ''}{bundle.department?.departmentName} &bull; Sem {bundle.semesterLevel}
                     </p>
 
                     <div style={{ background: '#F8FAFC', padding: '12px', borderRadius: '8px', fontSize: '0.82rem', color: '#334155', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '16px' }}>
@@ -1453,7 +1496,7 @@ function ObeDashboardContent() {
                     Bundle Hierarchy: {inspectBundle.bundleName}
                   </h3>
                   <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: '#64748B' }}>
-                    [{inspectBundle.subject.subjectCode}] {inspectBundle.subject.subjectName} &bull; {inspectBundle.totalFiles} files
+                    {inspectBundle.subject ? `[${inspectBundle.subject.subjectCode}] ${inspectBundle.subject.subjectName} • ` : ''}{inspectBundle.department?.departmentName} &bull; {inspectBundle.totalFiles} files
                   </p>
                 </div>
                 <button

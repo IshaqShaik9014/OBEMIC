@@ -36,7 +36,11 @@ export class ScriptController {
   public getSubjectFaculty = async (req: Request, res: Response): Promise<void> => {
     try {
       const { id } = req.params;
-      const faculty = await this.scriptService.getSubjectLinkedFaculty(id as string);
+      const { departmentId } = req.query;
+      const faculty = await this.scriptService.getSubjectLinkedFaculty(
+        id === 'general' ? undefined : (id as string),
+        departmentId as string
+      );
       res.json(faculty);
     } catch (e: any) {
       logger.error('Error fetching faculty for subject:', e);
@@ -46,8 +50,13 @@ export class ScriptController {
 
   public getBranchCoordinators = async (req: Request, res: Response): Promise<void> => {
     try {
-      const { departmentId, subjectId } = req.query;
-      const coordinators = await this.scriptService.getBranchCoordinators(departmentId as string, subjectId as string);
+      const { departmentId, subjectId, yearLevel, semesterLevel } = req.query;
+      const coordinators = await this.scriptService.getBranchCoordinators(
+        departmentId as string,
+        subjectId as string,
+        yearLevel as string,
+        semesterLevel as string
+      );
       res.json(coordinators);
     } catch (e: any) {
       logger.error('Error fetching branch coordinators:', e);
@@ -120,12 +129,13 @@ export class ScriptController {
         semesterLevel,
         month,
         subjectId,
+        assignedCoordinatorId,
         filePaths,
         isZip
       } = req.body;
 
-      if (!bundleName || !academicYearId || !departmentId || !yearLevel || !semesterLevel || !month || !subjectId) {
-        res.status(400).json({ error: 'Missing required metadata fields (bundleName, academicYearId, departmentId, yearLevel, semesterLevel, month, subjectId)' });
+      if (!bundleName || !academicYearId || !departmentId || !yearLevel || !semesterLevel || !month) {
+        res.status(400).json({ error: 'Missing required metadata fields (bundleName, academicYearId, departmentId, yearLevel, semesterLevel, month)' });
         return;
       }
 
@@ -143,7 +153,8 @@ export class ScriptController {
             yearLevel,
             semesterLevel,
             month,
-            subjectId,
+            subjectId: subjectId || undefined,
+            assignedCoordinatorId: assignedCoordinatorId || undefined,
             uploadedById: req.user!.userId
           },
           zipFile.path
@@ -186,7 +197,8 @@ export class ScriptController {
           yearLevel,
           semesterLevel,
           month,
-          subjectId,
+          subjectId: subjectId || undefined,
+          assignedCoordinatorId: assignedCoordinatorId || undefined,
           uploadedById: req.user!.userId
         },
         uploadedFiles

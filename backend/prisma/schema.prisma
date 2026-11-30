@@ -542,8 +542,8 @@ model ScriptBundle {
   semesterLevel  String       // e.g. "3-1", "1-2"
   month          String       // e.g. "NOV-2026"
 
-  subjectId      String
-  subject        Subject      @relation(fields: [subjectId], references: [id])
+  subjectId      String?
+  subject        Subject?     @relation(fields: [subjectId], references: [id])
 
   uploadedById   String
   uploadedBy     User         @relation(fields: [uploadedById], references: [id])
@@ -558,7 +558,7 @@ model ScriptBundle {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
-  @@index([subjectId, academicYearId, semesterLevel])
+  @@index([departmentId, academicYearId, semesterLevel])
 }
 
 model ScriptFile {

@@ -126,7 +126,7 @@ export default function FacultyScriptsPage() {
                       fontSize: '0.78rem',
                       fontWeight: 700
                     }}>
-                      {item.bundle.subject.subjectCode}
+                      {item.bundle.subject?.subjectCode || item.bundle.department?.departmentName || 'Scripts'}
                     </span>
 
                     {/* Status Badge */}
@@ -146,7 +146,7 @@ export default function FacultyScriptsPage() {
                     {item.bundle.bundleName}
                   </h4>
                   <p style={{ margin: '0 0 12px 0', fontSize: '0.85rem', color: '#475569' }}>
-                    {item.bundle.subject.subjectName}
+                    {item.bundle.subject?.subjectName || item.bundle.bundleName}
                   </p>
 
                   <div style={{ fontSize: '0.78rem', color: '#64748B', display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -178,13 +178,13 @@ export default function FacultyScriptsPage() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid #E2E8F0', paddingBottom: '16px', marginBottom: '20px' }}>
                   <div>
                     <span style={{ background: '#EFF6FF', color: '#2563EB', padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 700 }}>
-                      {selectedItem.bundle.subject.subjectCode}
+                      {selectedItem.bundle.subject?.subjectCode || selectedItem.bundle.department?.departmentName || 'Scripts'}
                     </span>
                     <h2 style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0F172A', margin: '8px 0 4px 0' }}>
                       {selectedItem.bundle.bundleName}
                     </h2>
                     <p style={{ margin: 0, fontSize: '0.9rem', color: '#475569' }}>
-                      {selectedItem.bundle.subject.subjectName} &bull; Assigned by {selectedItem.assignedBy}
+                      {selectedItem.bundle.subject ? `${selectedItem.bundle.subject.subjectName} • ` : ''}Assigned by {selectedItem.assignedBy}
                     </p>
                   </div>
 
