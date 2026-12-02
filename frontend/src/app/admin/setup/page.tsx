@@ -18,6 +18,8 @@ export default function AdminSetupPage() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [previewData, setPreviewData] = useState<any>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [staffResolutions, setStaffResolutions] = useState<Record<string, 'REPLACE' | 'KEEP'>>({});
+  const [globalStaffResolution, setGlobalStaffResolution] = useState<'REPLACE' | 'KEEP' | null>(null);
 
   // Database Reset States
   const [isResetting, setIsResetting] = useState(false);
@@ -38,6 +40,8 @@ export default function AdminSetupPage() {
     setFile(null);
     setPreviewData(null);
     setUploadError(null);
+    setStaffResolutions({});
+    setGlobalStaffResolution(null);
     if (tab === 'ATTAINMENT') {
       loadAttainmentConfig();
     }
@@ -116,6 +120,8 @@ export default function AdminSetupPage() {
     setIsProcessing(true);
     setPreviewData(null);
     setUploadError(null);
+    setStaffResolutions({});
+    setGlobalStaffResolution(null);
     try {
       let result;
       if (activeTab === 'CO') result = await adminService.previewCourseOutcomes(file);
@@ -136,13 +142,42 @@ export default function AdminSetupPage() {
     }
   };
 
+  const applyAllExistingStaffResolution = (choice: 'REPLACE' | 'KEEP') => {
+    const payload = (typeof previewData === 'string') ? JSON.parse(previewData) : previewData;
+    const actualPayload = payload?.batchId ? payload : (payload?.data?.batchId ? payload.data : payload);
+    const records: any[] = actualPayload?.validRecords || [];
+    const nextMap: Record<string, 'REPLACE' | 'KEEP'> = { ...staffResolutions };
+    for (const r of records) {
+      if (r.alreadyExists) {
+        nextMap[r.employeeId] = choice;
+      }
+    }
+    setStaffResolutions(nextMap);
+    setGlobalStaffResolution(choice);
+  };
+
+  const setSingleExistingStaffResolution = (employeeId: string, choice: 'REPLACE' | 'KEEP') => {
+    setStaffResolutions(prev => ({ ...prev, [employeeId]: choice }));
+    setGlobalStaffResolution(null);
+  };
+
   const handleConfirm = async () => {
     if (!previewData) return;
+    const payload = (typeof previewData === 'string') ? JSON.parse(previewData) : previewData;
+    const actualPayload = payload.batchId ? payload : (payload.data?.batchId ? payload.data : payload);
+
+    if (activeTab === 'STAFF') {
+      const records: any[] = actualPayload.validRecords || [];
+      const existingRecords = records.filter((r: any) => Boolean(r.alreadyExists));
+      const unresolvedCount = existingRecords.filter((r: any) => !staffResolutions[r.employeeId]).length;
+      if (existingRecords.length > 0 && unresolvedCount > 0) {
+        toast.error('Please choose "Replace with Newer" or "Keep Existing" for already-available staff first.');
+        return;
+      }
+    }
+
     setIsProcessing(true);
     try {
-      const payload = (typeof previewData === 'string') ? JSON.parse(previewData) : previewData;
-      const actualPayload = payload.batchId ? payload : (payload.data?.batchId ? payload.data : payload);
-
       if (activeTab === 'CO') {
         const validCodes = (actualPayload.validBlocks || []).map((b: any) => b.normalizedSubjectCode || b.subjectCode);
         await adminService.confirmCourseOutcomes({
@@ -150,17 +185,22 @@ export default function AdminSetupPage() {
           batchId: actualPayload.batchId,
           validSubjectCodes: validCodes
         });
+        toast.success('Upload confirmed and saved successfully to database!');
       } else if (activeTab === 'STAFF') {
         const validIds = (actualPayload.validRecords || []).map((r: any) => r.employeeId);
-        await adminService.confirmStaff({
+        const res = await adminService.confirmStaff({
           ...actualPayload,
           batchId: actualPayload.batchId,
-          validEmployeeIds: validIds
+          validEmployeeIds: validIds,
+          existingResolution: globalStaffResolution || undefined,
+          resolutionsByEmployeeId: staffResolutions
         });
+        toast.success(res.message || 'Staff upload confirmed and saved successfully to database!');
       }
-      toast.success('Upload confirmed and saved successfully to database!');
       setFile(null);
       setPreviewData(null);
+      setStaffResolutions({});
+      setGlobalStaffResolution(null);
     } catch (err: any) {
       toast.error(err.message || 'Failed to confirm');
     } finally {
@@ -477,8 +517,37 @@ export default function AdminSetupPage() {
         conflictCount = invalidRecords.length;
         validCount = validRecords.length;
 
-        const inv = invalidRecords.map((r: any) => ({ ...r, __isInvalid: true, __id: r.employeeId, __isDbConflict: Boolean(r.issues?.some((i: string) => i.toLowerCase().includes('conflict') || i.toLowerCase().includes('already exists'))) }));
-        const val = validRecords.map((r: any) => ({ ...r, __isInvalid: false, __id: r.employeeId, __isDbConflict: false }));
+        const inv = invalidRecords.map((r: any) => ({
+          EmployeeID: r.employeeId,
+          Name: r.name || r.facultyName,
+          Email: r.email,
+          Department: r.department,
+          Role: r.roleName,
+          Password: r.defaultPasswordPreview || `${r.department || 'MIC'}@${r.employeeId}`,
+          Status: 'Invalid',
+          __isInvalid: true,
+          __id: r.employeeId,
+          __isDbConflict: Boolean(r.issues?.some((i: string) => i.toLowerCase().includes('conflict') || i.toLowerCase().includes('already exists')))
+        }));
+        const val = validRecords.map((r: any) => {
+          const isExisting = Boolean(r.alreadyExists);
+          const rowChoice = staffResolutions[r.employeeId];
+          const standardPass = r.defaultPasswordPreview || `${r.department || 'MIC'}@${r.employeeId}`;
+          return {
+            EmployeeID: r.employeeId,
+            Name: r.name || r.facultyName,
+            Email: r.email,
+            Department: r.department || r.canonicalDepartmentCode || 'Assigned',
+            Role: r.roleName,
+            Password: !isExisting ? standardPass : (rowChoice === 'REPLACE' ? `New: ${standardPass}` : rowChoice === 'KEEP' ? 'Existing Kept' : 'Choose Option'),
+            Status: !isExisting ? 'New Staff' : 'Already Exists',
+            __isInvalid: false,
+            __id: r.employeeId,
+            __isDbConflict: false,
+            __isExistingStaff: isExisting,
+            __existingDept: r.existingUserInfo?.departmentName
+          };
+        });
         items = [...inv, ...val];
         existingDbConflictCount = inv.filter((r: any) => r.__isDbConflict).length;
       }
@@ -494,10 +563,73 @@ export default function AdminSetupPage() {
       return <p style={{ color: '#94a3b8' }}>No records parsed.</p>;
     }
 
+    const existingStaffItems = activeTab === 'STAFF' ? items.filter((r: any) => r.__isExistingStaff) : [];
+    const unresolvedStaffCount = existingStaffItems.filter((r: any) => !staffResolutions[r.__id]).length;
+    const staffNeedsResolution = activeTab === 'STAFF' && existingStaffItems.length > 0 && unresolvedStaffCount > 0;
+    const isConfirmBlocked = isErrorState || staffNeedsResolution;
+
     const headers = Object.keys(items[0]).filter(k => !k.startsWith('__'));
 
     return (
       <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        {/* Existing Staff Choice Banner */}
+        {activeTab === 'STAFF' && existingStaffItems.length > 0 && (
+          <div style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            padding: '14px 18px',
+            background: '#FFFBEB',
+            border: '1.5px solid #FCD34D',
+            borderRadius: '8px',
+            gap: '12px',
+            flexWrap: 'wrap'
+          }}>
+            <div style={{ flex: '1 1 300px' }}>
+              <div style={{ color: '#92400E', fontWeight: 'bold', fontSize: '0.92rem' }}>
+                {existingStaffItems.length} Staff Member(s) Already Available in Faculty Table
+              </div>
+              <div style={{ color: '#78350F', fontSize: '0.82rem', marginTop: '3px' }}>
+                <strong>Replace with Newer</strong> replaces profile &amp; password with <code>Branch@StaffId</code>.{' '}
+                <strong>Keep Existing</strong> retains their existing account &amp; password.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => applyAllExistingStaffResolution('REPLACE')}
+                style={{
+                  padding: '8px 16px',
+                  background: globalStaffResolution === 'REPLACE' ? '#2563EB' : '#FFFFFF',
+                  color: globalStaffResolution === 'REPLACE' ? '#FFFFFF' : '#1D4ED8',
+                  border: '1.5px solid #2563EB',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  fontWeight: 'bold',
+                  fontSize: '0.85rem'
+                }}
+              >
+                {globalStaffResolution === 'REPLACE' ? '✓ ' : ''}Replace with Newer
+              </button>
+              <button
+                type="button"
+                onClick={() => applyAllExistingStaffResolution('KEEP')}
+                style={{
+                  padding: '8px 16px',
+                  background: globalStaffResolution === 'KEEP' ? '#059669' : '#FFFFFF',
+                  color: globalStaffResolution === 'KEEP' ? '#FFFFFF' : '#047857',
+                  border: '1.5px solid #059669',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  fontWeight: 'bold',
+                  fontSize: '0.85rem'
+                }}
+              >
+                {globalStaffResolution === 'KEEP' ? '✓ ' : ''}Keep Existing
+              </button>
+            </div>
+          </div>
+        )}
         {/* Banner if conflicts exist */}
         {isErrorState && (
           <div style={{
@@ -600,6 +732,44 @@ export default function AdminSetupPage() {
                     </td>
                   ))}
                   <td style={{ padding: '10px 14px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                    {row.__isExistingStaff && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSingleExistingStaffResolution(row.__id, 'REPLACE')}
+                          style={{
+                            padding: '4px 9px',
+                            background: staffResolutions[row.__id] === 'REPLACE' ? '#2563EB' : '#FFFFFF',
+                            color: staffResolutions[row.__id] === 'REPLACE' ? '#FFFFFF' : '#1D4ED8',
+                            border: '1px solid #2563EB',
+                            borderRadius: '6px',
+                            cursor: 'pointer',
+                            fontSize: '0.74rem',
+                            fontWeight: '700',
+                            marginRight: '4px'
+                          }}
+                        >
+                          Replace with Newer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSingleExistingStaffResolution(row.__id, 'KEEP')}
+                          style={{
+                            padding: '4px 9px',
+                            background: staffResolutions[row.__id] === 'KEEP' ? '#059669' : '#FFFFFF',
+                            color: staffResolutions[row.__id] === 'KEEP' ? '#FFFFFF' : '#047857',
+                            border: '1px solid #059669',
+                            borderRadius: '6px',
+                            cursor: 'pointer',
+                            fontSize: '0.74rem',
+                            fontWeight: '700',
+                            marginRight: '6px'
+                          }}
+                        >
+                          Keep Existing
+                        </button>
+                      </>
+                    )}
                     {row.__isDbConflict && (
                       <button
                         type="button"
@@ -652,6 +822,10 @@ export default function AdminSetupPage() {
                   ? `${conflictCount} conflict(s) blocking confirmation. Click 'Remove Conflicted Records' or exclude them to proceed.` 
                   : 'Review issues before proceeding.'}
               </span>
+            ) : staffNeedsResolution ? (
+              <span style={{ color: '#D97706', fontWeight: 'bold' }}>
+                Select &quot;Replace with Newer&quot; or &quot;Keep Existing&quot; for the {unresolvedStaffCount} existing staff record(s) above.
+              </span>
             ) : (
               <span style={{ color: '#10B981', fontWeight: 'bold' }}>
                 ✓ Valid: {validCount || items.length} records ready for database save
@@ -661,16 +835,16 @@ export default function AdminSetupPage() {
           <Button 
             onClick={handleConfirm} 
             isLoading={isProcessing} 
-            disabled={isErrorState}
+            disabled={isConfirmBlocked}
             style={{ 
               padding: '10px 24px', 
-              background: isErrorState ? '#94A3B8' : '#10B981', 
+              background: isConfirmBlocked ? '#94A3B8' : '#10B981', 
               color: 'white', 
               fontWeight: 'bold',
-              cursor: isErrorState ? 'not-allowed' : 'pointer'
+              cursor: isConfirmBlocked ? 'not-allowed' : 'pointer'
             }}
           >
-            {isErrorState ? 'Fix/Remove Conflicts First' : 'Confirm & Save to Database'}
+            {isErrorState ? 'Fix/Remove Conflicts First' : staffNeedsResolution ? 'Choose Replace or Keep Existing' : 'Confirm & Save to Database'}
           </Button>
         </div>
       </div>

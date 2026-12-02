@@ -4,6 +4,7 @@ import prisma from '../../../../database';
 import { ImportStatus } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { ImportLifecycleService } from '../ImportLifecycleService';
+import { buildStandardStaffPassword } from '../../../../config/branch-codes';
 
 export class BatchNotFoundError extends Error {}
 export class BatchAlreadyConfirmedError extends Error {}
@@ -11,10 +12,14 @@ export class BatchExpiredError extends Error {}
 export class BatchInvalidStateError extends Error {}
 export class StaleDataError extends Error {}
 
+export type ExistingStaffResolution = 'REPLACE' | 'KEEP';
+
 export interface ConfirmOptions {
   injectFailure?: boolean; // For transaction rollback tests
   validEmployeeIds?: string[];
   excludedEmployeeIds?: string[];
+  existingResolution?: ExistingStaffResolution;
+  resolutionsByEmployeeId?: Record<string, ExistingStaffResolution>;
 }
 
 export class FacultyImportService {
@@ -76,54 +81,102 @@ export class FacultyImportService {
           payload.validRecords = payload.validRecords.filter(r => !options.excludedEmployeeIds!.includes(r.employeeId));
         }
 
-        // 3. Roles lookup map
+        // 3. Roles lookup map & batch existing user lookup
         const roles = await tx.role.findMany();
         const roleMap = new Map<string, string>();
         roles.forEach(r => roleMap.set(r.roleName, r.id));
         const defaultFacultyRoleId = roleMap.get('FACULTY') || roles[0]?.id;
 
+        const allUsers = await tx.user.findMany({
+          include: { facultyProfile: true }
+        });
+        const userByEmpId = new Map<string, any>();
+        const userByEmail = new Map<string, any>();
+        for (const u of allUsers) {
+          if (u.employeeId) userByEmpId.set(u.employeeId.trim().toUpperCase(), u);
+          if (u.email) userByEmail.set(u.email.trim().toLowerCase(), u);
+        }
+
+        // Pre-hash standard Branch@StaffId passwords in parallel batches for records that need creation or replacement
+        const recordsToHash: { record: any; standardPassword: string }[] = [];
+        for (const record of payload.validRecords) {
+          const empKey = (record.employeeId || '').trim().toUpperCase();
+          const emailKey = (record.email || `${record.employeeId}@mictech.ac.in`).toLowerCase().trim();
+          const existingUser = userByEmpId.get(empKey) || userByEmail.get(emailKey);
+          const resolution: ExistingStaffResolution =
+            options?.resolutionsByEmployeeId?.[record.employeeId] ||
+            options?.existingResolution ||
+            'KEEP';
+
+          if (!existingUser || resolution === 'REPLACE') {
+            const standardPassword = buildStandardStaffPassword(
+              record.canonicalDepartmentCode || record.department,
+              record.employeeId
+            );
+            recordsToHash.push({ record, standardPassword });
+          }
+        }
+
+        const hashByEmpId = new Map<string, string>();
+        const HASH_BATCH_SIZE = 25;
+        for (let i = 0; i < recordsToHash.length; i += HASH_BATCH_SIZE) {
+          const chunk = recordsToHash.slice(i, i + HASH_BATCH_SIZE);
+          const hashes = await Promise.all(chunk.map(item => bcrypt.hash(item.standardPassword, 10)));
+          chunk.forEach((item, idx) => {
+            hashByEmpId.set(item.record.employeeId, hashes[idx]);
+          });
+        }
+
         let processed = 0;
+        let created = 0;
+        let replaced = 0;
+        let kept = 0;
+
         for (const record of payload.validRecords) {
           const targetRoleId = (record.roleName && roleMap.get(record.roleName)) || defaultFacultyRoleId;
           const userEmail = (record.email || `${record.employeeId}@mictech.ac.in`).toLowerCase().trim();
+          const empKey = (record.employeeId || '').trim().toUpperCase();
 
-          // Check if user already exists by employeeId OR by email
-          const existingUser = await tx.user.findFirst({
-            where: {
-              OR: [
-                { employeeId: record.employeeId },
-                { email: userEmail }
-              ]
-            }
-          });
+          const existingUser = userByEmpId.get(empKey) || userByEmail.get(userEmail);
 
           if (existingUser) {
-            // Update existing user profile, keeping password intact
-            await tx.user.update({
-              where: { id: existingUser.id },
-              data: {
-                name: record.facultyName || record.name || existingUser.name,
-                employeeId: record.employeeId,
-                email: userEmail,
-                departmentId: record.departmentId || existingUser.departmentId,
-                roleId: targetRoleId,
-                status: 'ACTIVE'
-              }
-            });
+            const resolution: ExistingStaffResolution =
+              options?.resolutionsByEmployeeId?.[record.employeeId] ||
+              options?.existingResolution ||
+              'KEEP';
 
-            // Ensure faculty profile exists
-            const existingProfile = await tx.facultyProfile.findUnique({ where: { userId: existingUser.id } });
-            if (!existingProfile) {
-              await tx.facultyProfile.create({
-                data: { userId: existingUser.id }
+            if (resolution === 'REPLACE') {
+              const newPasswordHash = hashByEmpId.get(record.employeeId)!;
+              await tx.user.update({
+                where: { id: existingUser.id },
+                data: {
+                  name: record.facultyName || record.name || existingUser.name,
+                  employeeId: record.employeeId,
+                  email: userEmail,
+                  departmentId: record.departmentId || existingUser.departmentId,
+                  roleId: targetRoleId,
+                  passwordHash: newPasswordHash,
+                  mustChangePassword: true,
+                  status: 'ACTIVE',
+                  isDeleted: false
+                }
               });
-            }
 
-            processed++;
+              if (!existingUser.facultyProfile) {
+                await tx.facultyProfile.create({
+                  data: { userId: existingUser.id }
+                });
+              }
+
+              replaced++;
+              processed++;
+            } else {
+              // Keep Existing: preserve existing user profile and existing password untouched
+              kept++;
+            }
           } else {
-            // Create brand new user with real institutional email
-            const tempPassword = 'password123';
-            const passwordHash = await bcrypt.hash(tempPassword, 10);
+            // Create brand new user with Branch@StaffId standard password
+            const passwordHash = hashByEmpId.get(record.employeeId)!;
 
             const newUser = await tx.user.create({
               data: {
@@ -143,6 +196,9 @@ export class FacultyImportService {
               data: { userId: newUser.id }
             });
 
+            userByEmpId.set(empKey, newUser);
+            userByEmail.set(userEmail, newUser);
+            created++;
             processed++;
           }
 
@@ -167,8 +223,15 @@ export class FacultyImportService {
           data: { status: ImportStatus.CONFIRMED } 
         });
 
-        return { success: true, processed };
-      }, { maxWait: 10000, timeout: 60000 });
+        return {
+          success: true,
+          processed,
+          created,
+          replaced,
+          kept,
+          message: `Onboarding complete: ${created} created, ${replaced} replaced (password reset to Branch@StaffId), ${kept} kept existing.`
+        };
+      }, { maxWait: 15000, timeout: 120000 });
     } catch (error) {
       if (error instanceof StaleDataError) {
         await this.lifecycle.safelyMarkTerminal(batchId, ImportStatus.STALE);

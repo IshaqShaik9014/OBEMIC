@@ -1,6 +1,7 @@
 import prisma from '../../database';
 import bcrypt from 'bcrypt';
 import { logger } from '../../logs/logger';
+import { buildStandardStaffPassword } from '../../config/branch-codes';
 import {
   DEFAULT_PROGRAM_OUTCOMES,
   DEFAULT_PROGRAM_EDUCATIONAL_OBJECTIVES,
@@ -624,7 +625,14 @@ export class ObeDatabaseService {
         const existing = await prisma.user.findFirst({ where: { email: payload.email.trim().toLowerCase() } });
         if (existing) throw new Error(`User with email "${payload.email}" already exists`);
 
-        const rawPassword = payload.password || 'MicTech@123';
+        let defaultDeptName: string | null = null;
+        if (payload.departmentId) {
+          const dept = await prisma.department.findUnique({ where: { id: payload.departmentId } });
+          defaultDeptName = dept?.departmentName || null;
+        }
+        const rawPassword = payload.password && payload.password.trim()
+          ? payload.password.trim()
+          : (payload.employeeId ? buildStandardStaffPassword(defaultDeptName, payload.employeeId) : 'MicTech@123');
         const passwordHash = await bcrypt.hash(rawPassword, 10);
 
         createdItem = await prisma.user.create({

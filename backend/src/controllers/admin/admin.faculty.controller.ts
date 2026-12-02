@@ -4,6 +4,7 @@ import fs from 'fs';
 import bcrypt from 'bcrypt';
 import prisma from '../../database';
 import { AcademicService } from '../../services/academic.service';
+import { buildStandardStaffPassword } from '../../config/branch-codes';
 
 export class AdminFacultyController {
   private importService = new FacultyImportService();
@@ -28,8 +29,9 @@ export class AdminFacultyController {
       const role = await prisma.role.findUnique({ where: { roleName: targetRoleName as any } });
       if (!role) throw new Error(`${targetRoleName} role not found in database`);
 
-      // Generate temporary password based on employeeId and department
-      const plainPassword = employeeId + '@' + departmentId;
+      const department = await prisma.department.findUnique({ where: { id: departmentId } });
+      // Generate standard initial password: Branch@StaffId (e.g. BED@2135, CSE@1382)
+      const plainPassword = buildStandardStaffPassword(department?.departmentName, employeeId);
       const passwordHash = await bcrypt.hash(plainPassword, 10);
 
       const user = await prisma.user.create({
@@ -80,7 +82,7 @@ export class AdminFacultyController {
 
   public confirmImport = async (req: Request, res: Response): Promise<void> => {
     try {
-      const { batchId, validEmployeeIds, excludedEmployeeIds } = req.body;
+      const { batchId, validEmployeeIds, excludedEmployeeIds, existingResolution, resolutionsByEmployeeId } = req.body;
       if (!batchId) {
         res.status(400).json({ error: 'batchId is required' });
         return;
@@ -94,7 +96,9 @@ export class AdminFacultyController {
 
       const result = await this.importService.confirm(batchId, adminUserId, {
         validEmployeeIds,
-        excludedEmployeeIds
+        excludedEmployeeIds,
+        existingResolution,
+        resolutionsByEmployeeId
       });
       res.json(result);
     } catch (error: any) {

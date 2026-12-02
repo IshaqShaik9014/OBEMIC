@@ -1,6 +1,7 @@
 import { UserRepository } from '../../../../repositories/user.repository';
 import { RawFacultyRecord } from './FacultyWorkbookReader';
 import prisma from '../../../../database';
+import { buildStandardStaffPassword } from '../../../../config/branch-codes';
 
 export type FacultyRecordAction = 
   | 'CREATE' 
@@ -9,6 +10,15 @@ export type FacultyRecordAction =
   | 'FACULTY_NAME_CONFLICT' 
   | 'FACULTY_DEPARTMENT_CONFLICT' 
   | 'FACULTY_PROFILE_CONFLICT';
+
+export interface ExistingStaffInfo {
+  id: string;
+  name: string;
+  email: string;
+  employeeId: string | null;
+  departmentName: string | null;
+  roleName: string | null;
+}
 
 export interface ValidatedFacultyRecord {
   employeeId: string;
@@ -20,6 +30,9 @@ export interface ValidatedFacultyRecord {
   canonicalDepartmentCode: string | null;
   departmentId: string | null; // Resolved database ID
   action: FacultyRecordAction;
+  alreadyExists: boolean;
+  defaultPasswordPreview: string;
+  existingUserInfo?: ExistingStaffInfo;
   issues: string[];
 }
 
@@ -48,6 +61,8 @@ export interface FacultyImportPayload {
   creates: number;
   unchanged: number;
   conflicts: number;
+  existingCount: number;
+  newCount: number;
   canConfirm: boolean;
 }
 
@@ -61,6 +76,8 @@ export class FacultyImportValidator {
       creates: 0,
       unchanged: 0,
       conflicts: 0,
+      existingCount: 0,
+      newCount: 0,
       canConfirm: false
     };
 
@@ -69,6 +86,24 @@ export class FacultyImportValidator {
       departments = await prisma.department.findMany();
     } catch (err) {
       console.warn('Could not query departments from DB, using fallback list:', err);
+    }
+
+    // Batch-load all existing active/non-deleted users once for fast O(1) lookup per row
+    const userByEmpId = new Map<string, any>();
+    const userByEmail = new Map<string, any>();
+    let batchUsersLoaded = false;
+    try {
+      const existingUsers = await prisma.user.findMany({
+        where: { isDeleted: false },
+        include: { role: true, department: true }
+      });
+      for (const u of existingUsers) {
+        if (u.employeeId) userByEmpId.set(u.employeeId.trim().toUpperCase(), u);
+        if (u.email) userByEmail.set(u.email.trim().toLowerCase(), u);
+      }
+      batchUsersLoaded = true;
+    } catch (err) {
+      console.warn('Batch user lookup failed, falling back to per-record lookup:', err);
     }
 
     const employeeIdMap = new Map<string, RawFacultyRecord>();
@@ -96,6 +131,8 @@ export class FacultyImportValidator {
         canonicalDepartmentCode: canonicalCode,
         departmentId: null,
         action: 'CREATE',
+        alreadyExists: false,
+        defaultPasswordPreview: buildStandardStaffPassword(canonicalCode, empId),
         issues: []
       };
 
@@ -142,30 +179,53 @@ export class FacultyImportValidator {
 
       validated.departmentId = dbDept ? dbDept.id : null;
       validated.department = dbDept ? dbDept.departmentName : (canonicalCode || 'Assigned');
+      validated.defaultPasswordPreview = buildStandardStaffPassword(canonicalCode || validated.department, empId);
 
       // Check existing user by employeeId OR by institutional email
       let existingUser: any = null;
-      try {
-        existingUser = (await this.userRepo.findByEmployeeId(empId)) ||
-          (facultyEmail ? await this.userRepo.findByEmail(facultyEmail) : null);
-      } catch {
-        existingUser = null;
+      if (batchUsersLoaded) {
+        existingUser =
+          userByEmpId.get(empId.trim().toUpperCase()) ||
+          (facultyEmail ? userByEmail.get(facultyEmail) : null) ||
+          null;
+      } else {
+        try {
+          existingUser = (await this.userRepo.findByEmployeeId(empId)) ||
+            (facultyEmail ? await this.userRepo.findByEmail(facultyEmail) : null);
+        } catch {
+          existingUser = null;
+        }
       }
 
       if (existingUser) {
+        validated.alreadyExists = true;
+        validated.existingUserInfo = {
+          id: existingUser.id,
+          name: existingUser.name,
+          email: existingUser.email,
+          employeeId: existingUser.employeeId || null,
+          departmentName: existingUser.department?.departmentName || null,
+          roleName: existingUser.role?.roleName || null
+        };
+
         const nameDiffers = existingUser.name.toUpperCase() !== record.facultyName.toUpperCase();
         const deptDiffers = dbDept && existingUser.departmentId !== dbDept.id;
+        const roleDiffers = existingUser.role?.roleName !== validated.roleName;
 
-        if (nameDiffers || deptDiffers) {
+        if (nameDiffers || deptDiffers || roleDiffers) {
           validated.action = 'UPDATE';
-          validated.issues.push(`Will synchronize profile with uploaded roster (Dept: ${dbDept?.departmentName}).`);
+          validated.issues.push(`Already exists (Current Dept: ${existingUser.department?.departmentName || 'N/A'}, Role: ${existingUser.role?.roleName || 'N/A'}). Choose Replace or Keep Existing.`);
         } else {
           validated.action = 'UNCHANGED';
+          validated.issues.push('Staff record already exists in the system. Choose Replace with Newer or Keep Existing.');
         }
         payload.unchanged++;
+        payload.existingCount++;
       } else {
         validated.action = 'CREATE';
+        validated.alreadyExists = false;
         payload.creates++;
+        payload.newCount++;
       }
 
       payload.validRecords.push(validated);

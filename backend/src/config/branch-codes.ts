@@ -202,6 +202,16 @@ export function resolveDepartmentCodeByAlias(rawString: string): DepartmentCodeC
 }
 
 /**
+ * Builds the standardized initial password for staff accounts: Branch@StaffId (e.g. BED@2135, CSE@1382).
+ */
+export function buildStandardStaffPassword(branchCode?: string | null, employeeId?: string | null): string {
+  const resolved = branchCode ? resolveDepartmentCodeByAlias(branchCode) : null;
+  const cleanBranch = (resolved?.departmentCode || branchCode || 'MIC').trim().toUpperCase();
+  const cleanId = (employeeId || 'STAFF').trim();
+  return `${cleanBranch}@${cleanId}`;
+}
+
+/**
  * Resolves a Department Code Config based on the extracted subject code token (e.g. "ME", "CS", "HS", "MB")
  */
 export function resolveDepartmentConfigBySubjectToken(token: string): DepartmentCodeConfig | null {

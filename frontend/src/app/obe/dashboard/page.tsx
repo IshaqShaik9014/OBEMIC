@@ -104,6 +104,8 @@ function ObeDashboardContent() {
   const [staffPreviewData, setStaffPreviewData] = useState<any>(null);
   const [staffUploadError, setStaffUploadError] = useState<string | null>(null);
   const [isStaffConfirming, setIsStaffConfirming] = useState(false);
+  const [staffResolutions, setStaffResolutions] = useState<Record<string, 'REPLACE' | 'KEEP'>>({});
+  const [globalStaffResolution, setGlobalStaffResolution] = useState<'REPLACE' | 'KEEP' | null>(null);
 
   // Load Initial Metadata & Bundles
   useEffect(() => {
@@ -403,6 +405,8 @@ function ObeDashboardContent() {
     setStaffFile(file);
     setStaffUploadError(null);
     setStaffPreviewData(null);
+    setStaffResolutions({});
+    setGlobalStaffResolution(null);
     setIsStaffProcessing(true);
 
     try {
@@ -417,20 +421,50 @@ function ObeDashboardContent() {
     }
   };
 
+  const applyAllExistingStaffResolution = (choice: 'REPLACE' | 'KEEP') => {
+    const records: any[] = staffPreviewData?.validRecords || staffPreviewData?.data?.validRecords || [];
+    const nextMap: Record<string, 'REPLACE' | 'KEEP'> = { ...staffResolutions };
+    for (const r of records) {
+      if (r.alreadyExists) {
+        nextMap[r.employeeId] = choice;
+      }
+    }
+    setStaffResolutions(nextMap);
+    setGlobalStaffResolution(choice);
+  };
+
+  const setSingleExistingStaffResolution = (employeeId: string, choice: 'REPLACE' | 'KEEP') => {
+    setStaffResolutions(prev => ({ ...prev, [employeeId]: choice }));
+    setGlobalStaffResolution(null);
+  };
+
   const handleConfirmStaff = async () => {
     if (!staffPreviewData) return;
+    const payload = staffPreviewData.batchId ? staffPreviewData : (staffPreviewData.data || staffPreviewData);
+    const records: any[] = payload.validRecords || [];
+    const existingRecords = records.filter((r: any) => Boolean(r.alreadyExists));
+    const unresolvedCount = existingRecords.filter((r: any) => !staffResolutions[r.employeeId]).length;
+
+    if (existingRecords.length > 0 && unresolvedCount > 0) {
+      toast.error('Please choose "Replace with Newer" or "Keep Existing" for already-available staff first.');
+      return;
+    }
+
     setIsStaffConfirming(true);
     try {
-      const payload = staffPreviewData.batchId ? staffPreviewData : (staffPreviewData.data || staffPreviewData);
-      const validIds = (payload.validRecords || []).map((r: any) => r.employeeId);
+      const validIds = records.map((r: any) => r.employeeId);
       const res = await adminService.confirmStaff({
         ...payload,
         batchId: payload.batchId,
-        validEmployeeIds: validIds
+        validEmployeeIds: validIds,
+        existingResolution: globalStaffResolution || undefined,
+        resolutionsByEmployeeId: staffResolutions
       });
       toast.success(res.message || 'Staff members onboarded successfully with assigned roles!');
       setStaffPreviewData(null);
       setStaffFile(null);
+      setStaffResolutions({});
+      setGlobalStaffResolution(null);
     } catch (err: any) {
       toast.error(err.message || 'Failed to confirm staff onboarding.');
     } finally {
@@ -1264,10 +1298,11 @@ function ObeDashboardContent() {
                 <IconFileText size={16} color="#475569" /> Supported Excel/CSV Columns:
               </div>
               <ul style={{ margin: '4px 0 0 0', paddingLeft: '20px', lineHeight: '1.6' }}>
-                <li><strong>Employee ID</strong>: Unique staff identifier (e.g., <code>FAC001</code>, <code>HOD-MECH-01</code>)</li>
+                <li><strong>Employee ID</strong>: Unique staff identifier (e.g., <code>FAC001</code>, <code>2135</code>)</li>
                 <li><strong>Name</strong>: Full staff / faculty member name</li>
                 <li><strong>Email</strong>: Institutional email address (used for login)</li>
-                <li><strong>Department</strong>: Department code or name (e.g., <code>MECH</code>, <code>CSE</code>, <code>ECE</code>)</li>
+                <li><strong>Department</strong>: Department code or name (e.g., <code>MECH</code>, <code>CSE</code>, <code>AIML</code>, <code>BED</code>)</li>
+                <li><strong>Default Password Format</strong>: Automatically generated as <code>Branch@StaffId</code> (e.g., <code>BED@2135</code>, <code>AIML@2097</code>)</li>
                 <li>
                   <strong>Role / Designation</strong>: 
                   <span style={{ background: '#EFF6FF', color: '#1D4ED8', padding: '2px 6px', borderRadius: '4px', fontWeight: 700, marginLeft: '6px', marginRight: '4px' }}>HOD / Admin</span>,
@@ -1303,7 +1338,14 @@ function ObeDashboardContent() {
             )}
 
             {/* Preview & Confirmation Section */}
-            {staffPreviewData && (
+            {staffPreviewData && (() => {
+              const staffRecords: any[] = staffPreviewData.validRecords || staffPreviewData.data?.validRecords || [];
+              const existingRecords = staffRecords.filter((r: any) => Boolean(r.alreadyExists));
+              const newRecordsCount = staffRecords.length - existingRecords.length;
+              const unresolvedCount = existingRecords.filter((r: any) => !staffResolutions[r.employeeId]).length;
+              const needsChoice = existingRecords.length > 0 && unresolvedCount > 0;
+
+              return (
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
                   <div>
@@ -1311,15 +1353,20 @@ function ObeDashboardContent() {
                       Staff Roster Preview
                     </h4>
                     <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: '#64748B' }}>
-                      File: {staffFile?.name} &bull; {(staffPreviewData.validRecords || staffPreviewData.data?.validRecords || []).length} valid records ready
+                      File: {staffFile?.name} &bull; {staffRecords.length} total ({newRecordsCount} new, {existingRecords.length} already in system)
                     </p>
                   </div>
 
-                  <div style={{ display: 'flex', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                     <Button
                       type="button"
                       variant="secondary"
-                      onClick={() => { setStaffPreviewData(null); setStaffFile(null); }}
+                      onClick={() => {
+                        setStaffPreviewData(null);
+                        setStaffFile(null);
+                        setStaffResolutions({});
+                        setGlobalStaffResolution(null);
+                      }}
                       style={{ fontSize: '0.85rem' }}
                     >
                       Cancel / Re-upload
@@ -1328,13 +1375,81 @@ function ObeDashboardContent() {
                       type="button"
                       variant="primary"
                       onClick={handleConfirmStaff}
-                      disabled={isStaffConfirming}
+                      disabled={isStaffConfirming || needsChoice}
                       style={{ fontSize: '0.85rem', fontWeight: 700 }}
                     >
-                      {isStaffConfirming ? 'Onboarding Staff...' : 'Confirm & Onboard Staff'}
+                      {isStaffConfirming
+                        ? 'Onboarding Staff...'
+                        : needsChoice
+                          ? 'Choose Replace or Keep Existing'
+                          : 'Confirm & Onboard Staff'}
                     </Button>
                   </div>
                 </div>
+
+                {/* Existing Staff Resolution Banner */}
+                {existingRecords.length > 0 && (
+                  <div style={{
+                    background: '#FFFBEB',
+                    border: '1.5px solid #FCD34D',
+                    borderRadius: '10px',
+                    padding: '16px 18px',
+                    marginBottom: '16px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '14px'
+                  }}>
+                    <div style={{ flex: '1 1 320px' }}>
+                      <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#92400E', marginBottom: '4px' }}>
+                        {existingRecords.length} Staff Member(s) Already Available in Faculty Table
+                      </div>
+                      <div style={{ fontSize: '0.84rem', color: '#78350F', lineHeight: '1.45' }}>
+                        <strong>Replace with Newer</strong> updates their profile, department, role, and resets their password to the new standard <code>Branch@StaffId</code>.{' '}
+                        <strong>Keep Existing</strong> preserves their current account details and existing password untouched.
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => applyAllExistingStaffResolution('REPLACE')}
+                        style={{
+                          padding: '10px 18px',
+                          borderRadius: '8px',
+                          fontSize: '0.86rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: globalStaffResolution === 'REPLACE' ? '2px solid #1D4ED8' : '1.5px solid #2563EB',
+                          background: globalStaffResolution === 'REPLACE' ? '#2563EB' : '#FFFFFF',
+                          color: globalStaffResolution === 'REPLACE' ? '#FFFFFF' : '#1D4ED8',
+                          boxShadow: globalStaffResolution === 'REPLACE' ? '0 2px 8px rgba(37, 99, 235, 0.3)' : 'none'
+                        }}
+                      >
+                        {globalStaffResolution === 'REPLACE' ? '✓ ' : ''}Replace with Newer
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => applyAllExistingStaffResolution('KEEP')}
+                        style={{
+                          padding: '10px 18px',
+                          borderRadius: '8px',
+                          fontSize: '0.86rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: globalStaffResolution === 'KEEP' ? '2px solid #047857' : '1.5px solid #10B981',
+                          background: globalStaffResolution === 'KEEP' ? '#059669' : '#FFFFFF',
+                          color: globalStaffResolution === 'KEEP' ? '#FFFFFF' : '#047857',
+                          boxShadow: globalStaffResolution === 'KEEP' ? '0 2px 8px rgba(5, 150, 105, 0.25)' : 'none'
+                        }}
+                      >
+                        {globalStaffResolution === 'KEEP' ? '✓ ' : ''}Keep Existing
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Table of Parsed Records */}
                 <div style={{ overflowX: 'auto', border: '1px solid #E2E8F0', borderRadius: '8px' }}>
@@ -1346,11 +1461,12 @@ function ObeDashboardContent() {
                         <th style={{ padding: '10px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Email</th>
                         <th style={{ padding: '10px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Department</th>
                         <th style={{ padding: '10px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Assigned Role</th>
-                        <th style={{ padding: '10px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Status</th>
+                        <th style={{ padding: '10px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Password</th>
+                        <th style={{ padding: '10px 14px', fontSize: '0.75rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Status / Option</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {((staffPreviewData.validRecords || staffPreviewData.data?.validRecords || []) as any[]).map((r: any, idx: number) => {
+                      {staffRecords.map((r: any, idx: number) => {
                         const isCoordinator = r.roleName === 'COORDINATOR' || (r.roleRaw && r.roleRaw.toLowerCase().includes('coord'));
                         const isHod = r.roleName === 'ADMIN' || (r.roleRaw && r.roleRaw.toLowerCase().includes('hod'));
                         const isObe = r.roleName === 'OBE_INCHARGE' || (r.roleRaw && r.roleRaw.toLowerCase().includes('obe'));
@@ -1377,12 +1493,16 @@ function ObeDashboardContent() {
                           badgeIcon = <IconShield size={13} color="#15803D" />;
                         }
 
+                        const isExisting = Boolean(r.alreadyExists);
+                        const rowChoice = staffResolutions[r.employeeId];
+                        const standardPass = r.defaultPasswordPreview || `${r.department || 'MIC'}@${r.employeeId}`;
+
                         return (
-                          <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                          <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9', background: isExisting ? '#FFFDF5' : 'transparent' }}>
                             <td style={{ padding: '12px 14px', fontWeight: 700, color: '#0F172A', fontSize: '0.88rem' }}>{r.employeeId}</td>
                             <td style={{ padding: '12px 14px', fontWeight: 600, color: '#1E293B', fontSize: '0.88rem' }}>{r.name || r.facultyName}</td>
                             <td style={{ padding: '12px 14px', color: '#64748B', fontSize: '0.85rem' }}>{r.email}</td>
-                            <td style={{ padding: '12px 14px', color: '#334155', fontSize: '0.85rem' }}>{r.department || r.canonicalDepartmentCode || 'Assigned'}</td>
+                            <td style={{ padding: '12px 14px', color: '#334155', fontSize: '0.85rem', fontWeight: 600 }}>{r.department || r.canonicalDepartmentCode || 'Assigned'}</td>
                             <td style={{ padding: '12px 14px' }}>
                               <span
                                 style={{
@@ -1401,8 +1521,65 @@ function ObeDashboardContent() {
                                 <span>{badgeLabel}</span>
                               </span>
                             </td>
+                            <td style={{ padding: '12px 14px', fontSize: '0.82rem' }}>
+                              {!isExisting ? (
+                                <code style={{ background: '#F1F5F9', padding: '3px 7px', borderRadius: '5px', color: '#0F172A', fontWeight: 700 }}>
+                                  {standardPass}
+                                </code>
+                              ) : rowChoice === 'REPLACE' ? (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#1D4ED8', fontWeight: 700 }}>
+                                  New: <code style={{ background: '#DBEAFE', padding: '2px 6px', borderRadius: '4px' }}>{standardPass}</code>
+                                </span>
+                              ) : rowChoice === 'KEEP' ? (
+                                <span style={{ color: '#047857', fontWeight: 600 }}>Existing Password Kept</span>
+                              ) : (
+                                <span style={{ color: '#B45309', fontWeight: 600 }}>Select option &rarr;</span>
+                              )}
+                            </td>
                             <td style={{ padding: '12px 14px' }}>
-                              <span style={{ color: '#16A34A', fontWeight: 600, fontSize: '0.82rem' }}>✓ Ready</span>
+                              {!isExisting ? (
+                                <span style={{ color: '#16A34A', fontWeight: 600, fontSize: '0.82rem' }}>✓ New Staff</span>
+                              ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                  <span style={{ fontSize: '0.74rem', color: '#B45309', fontWeight: 700 }}>
+                                    Already Exists {r.existingUserInfo?.departmentName ? `(${r.existingUserInfo.departmentName})` : ''}
+                                  </span>
+                                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSingleExistingStaffResolution(r.employeeId, 'REPLACE')}
+                                      style={{
+                                        padding: '4px 8px',
+                                        borderRadius: '5px',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        border: '1px solid #2563EB',
+                                        background: rowChoice === 'REPLACE' ? '#2563EB' : '#FFFFFF',
+                                        color: rowChoice === 'REPLACE' ? '#FFFFFF' : '#1D4ED8'
+                                      }}
+                                    >
+                                      Replace with Newer
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSingleExistingStaffResolution(r.employeeId, 'KEEP')}
+                                      style={{
+                                        padding: '4px 8px',
+                                        borderRadius: '5px',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        border: '1px solid #059669',
+                                        background: rowChoice === 'KEEP' ? '#059669' : '#FFFFFF',
+                                        color: rowChoice === 'KEEP' ? '#FFFFFF' : '#047857'
+                                      }}
+                                    >
+                                      Keep Existing
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1411,7 +1588,8 @@ function ObeDashboardContent() {
                   </table>
                 </div>
               </div>
-            )}
+              );
+            })()}
           </Card>
         </div>
       )}
