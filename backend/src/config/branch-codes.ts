@@ -119,6 +119,10 @@ export const INTERDEPARTMENTAL_TOKENS = new Set([
   'FED',// Freshman Engineering
 ]);
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Checks if a department name or code corresponds to the Basic Engineering Department (B.Ed. / Freshers)
  */
@@ -131,7 +135,12 @@ export function isBedDepartment(deptNameOrCode?: string | null): boolean {
     'HUMANITIES AND SCIENCES', 'BASIC SCIENCES AND HUMANITIES',
     'HUMANITIES AND BASIC SCIENCES', 'FRESHMAN ENGINEERING'
   ];
-  return bedAliases.includes(normalized) || bedAliases.some(alias => normalized.includes(alias));
+  if (bedAliases.includes(normalized)) return true;
+
+  return bedAliases.some(alias => {
+    const pattern = new RegExp(`(?:^|[^A-Z0-9])${escapeRegExp(alias)}(?:$|[^A-Z0-9])`);
+    return pattern.test(normalized) || (alias.length >= 6 && normalized.includes(alias));
+  });
 }
 
 /**
@@ -143,19 +152,53 @@ export function isInterdepartmentalToken(token: string): boolean {
 }
 
 /**
- * Resolves a canonical Department Code from a raw string (e.g. from an Excel heading or user input)
+ * Resolves a canonical Department Code from a raw string (e.g. from an Excel heading or user input).
+ * Prioritizes exact matches first, then longest word-boundary matches, then long substring matches
+ * so short aliases like 'AI' or 'ME' do not hijack distinct branches like 'AIML' or 'MANAGEMENT'.
  */
 export function resolveDepartmentCodeByAlias(rawString: string): DepartmentCodeConfig | null {
   if (!rawString) return null;
   const normalized = rawString.trim().toUpperCase();
-  
-  return DEPARTMENT_CONFIGS.find(
-    config => 
-      config.departmentCode === normalized || 
+
+  // Pass 1: Exact match against code, full name, or explicit aliases
+  const exactMatch = DEPARTMENT_CONFIGS.find(
+    config =>
+      config.departmentCode === normalized ||
       config.departmentName.toUpperCase() === normalized ||
-      config.aliases.includes(normalized) ||
-      config.aliases.some(alias => normalized.includes(alias))
-  ) || null;
+      config.aliases.includes(normalized)
+  );
+  if (exactMatch) return exactMatch;
+
+  // Pass 2: Word-boundary match across all configs, picking the longest matched term
+  let bestBoundaryMatch: { config: DepartmentCodeConfig; matchLen: number } | null = null;
+
+  for (const config of DEPARTMENT_CONFIGS) {
+    const candidates = [config.departmentCode, config.departmentName.toUpperCase(), ...config.aliases];
+    for (const candidate of candidates) {
+      const pattern = new RegExp(`(?:^|[^A-Z0-9])${escapeRegExp(candidate)}(?:$|[^A-Z0-9])`);
+      if (pattern.test(normalized)) {
+        if (!bestBoundaryMatch || candidate.length > bestBoundaryMatch.matchLen) {
+          bestBoundaryMatch = { config, matchLen: candidate.length };
+        }
+      }
+    }
+  }
+  if (bestBoundaryMatch) return bestBoundaryMatch.config;
+
+  // Pass 3: Longer substring fallback (length >= 4) so 2-3 char tokens never cause false positives
+  let bestSubstringMatch: { config: DepartmentCodeConfig; matchLen: number } | null = null;
+  for (const config of DEPARTMENT_CONFIGS) {
+    const candidates = [config.departmentCode, config.departmentName.toUpperCase(), ...config.aliases];
+    for (const candidate of candidates) {
+      if (candidate.length >= 4 && normalized.includes(candidate)) {
+        if (!bestSubstringMatch || candidate.length > bestSubstringMatch.matchLen) {
+          bestSubstringMatch = { config, matchLen: candidate.length };
+        }
+      }
+    }
+  }
+
+  return bestSubstringMatch ? bestSubstringMatch.config : null;
 }
 
 /**
