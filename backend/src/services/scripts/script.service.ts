@@ -1,4 +1,6 @@
 import prisma from '../../database';
+import * as fs from 'fs/promises';
+import * as path from 'path';
 import { ScriptStorageService, FileTreeNode } from './script.storage.service';
 import { ScriptAssignmentStatus } from '@prisma/client';
 import { SubjectCodeParser } from '../academic/SubjectCodeParser';
@@ -574,6 +576,9 @@ export class ScriptService {
       data: fileRecordsData
     });
 
+    // 6b. Persist binary content to Postgres backup so scripts survive ephemeral container restarts
+    await this.persistBundleBlobs(bundle.id);
+
     // 7. Auto-allocate to designated Branch Coordinator if selected upon upload
     if (bundleData.assignedCoordinatorId) {
       try {
@@ -723,6 +728,9 @@ export class ScriptService {
     await prisma.scriptFile.createMany({
       data: fileRecordsData
     });
+
+    // 6b. Persist binary content to Postgres backup so scripts survive ephemeral container restarts
+    await this.persistBundleBlobs(bundle.id);
 
     // 7. Update bundle with accurate total files and size
     const totalSizeBytes = BigInt(extractedFiles.reduce((acc, f) => acc + Math.floor(f.fileSize || 0), 0));
@@ -1067,5 +1075,88 @@ export class ScriptService {
     }
 
     return file;
+  }
+
+  /**
+   * Ensures ScriptFileBlob table exists and stores binary copies for uploaded files in Postgres
+   * so uploaded script images/PDFs remain accessible across container redeploys.
+   */
+  private async ensureBlobTableExists(): Promise<void> {
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "ScriptFileBlob" (
+        "fileId" TEXT PRIMARY KEY REFERENCES "ScriptFile"("id") ON DELETE CASCADE,
+        "content" BYTEA NOT NULL,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+  }
+
+  private async persistBundleBlobs(bundleId: string): Promise<void> {
+    try {
+      await this.ensureBlobTableExists();
+      const files = await prisma.scriptFile.findMany({
+        where: { bundleId },
+        select: { id: true, storagePath: true }
+      });
+
+      const BLOB_BATCH = 10;
+      for (let i = 0; i < files.length; i += BLOB_BATCH) {
+        const chunk = files.slice(i, i + BLOB_BATCH);
+        await Promise.all(
+          chunk.map(async (f) => {
+            try {
+              const buffer = await fs.readFile(f.storagePath);
+              await prisma.$executeRawUnsafe(
+                `INSERT INTO "ScriptFileBlob" ("fileId", "content") VALUES ($1, $2) ON CONFLICT ("fileId") DO NOTHING`,
+                f.id,
+                buffer
+              );
+            } catch (err: any) {
+              logger.warn(`Failed persisting blob for file ${f.id}: ${err?.message || err}`);
+            }
+          })
+        );
+      }
+    } catch (err: any) {
+      logger.warn(`ScriptFileBlob persistence skipped for bundle ${bundleId}: ${err?.message || err}`);
+    }
+  }
+
+  /**
+   * Resolves a script file's disk path or falls back to its persisted Postgres blob buffer.
+   */
+  public async resolveFileBinaryOrPath(file: {
+    id: string;
+    bundleId: string;
+    relativePath: string;
+    storagePath: string;
+  }): Promise<{ diskPath: string | null; buffer: Buffer | null }> {
+    const existingDiskPath = await this.storageService.resolveExistingPath(
+      file.storagePath,
+      file.bundleId,
+      file.relativePath
+    );
+    if (existingDiskPath) {
+      return { diskPath: existingDiskPath, buffer: null };
+    }
+
+    try {
+      const rows = await prisma.$queryRawUnsafe<{ content: Buffer | Uint8Array }[]>(
+        `SELECT "content" FROM "ScriptFileBlob" WHERE "fileId" = $1 LIMIT 1`,
+        file.id
+      );
+      if (rows && rows.length > 0 && rows[0].content) {
+        const buffer = Buffer.isBuffer(rows[0].content) ? rows[0].content : Buffer.from(rows[0].content);
+        // Best-effort re-cache onto local disk for fast subsequent reads
+        fs.mkdir(path.dirname(file.storagePath), { recursive: true })
+          .then(() => fs.writeFile(file.storagePath, buffer))
+          .catch(() => {});
+        return { diskPath: null, buffer };
+      }
+    } catch {
+      // Table may not exist yet for legacy bundles
+    }
+
+    return { diskPath: null, buffer: null };
   }
 }

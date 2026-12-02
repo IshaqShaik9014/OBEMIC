@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useMemo, useCallback } from 'react';
+import React, { useEffect, useMemo, useCallback, useState } from 'react';
 import { FileTreeNode } from '@/types/script';
-import { scriptService } from '@/services/script.service';
+import { api } from '@/services/apiClient';
 
 interface ScriptViewerModalProps {
   /**
@@ -108,13 +108,59 @@ export const ScriptViewerModal: React.FC<ScriptViewerModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handlePrev, handleNext, onClose]);
 
-  // 5. Build View-Only URL with auth token
-  const fileUrl = useMemo(() => {
-    if (!currentFile?.fileId) return '';
-    const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : '';
-    const base = scriptService.getFileViewUrl(currentFile.fileId);
-    return token ? `${base}?token=${token}` : base;
-  }, [currentFile]);
+  // 5. Fetch script binary via authenticated apiClient (supports auto token refresh and clear error reporting)
+  const [blobUrl, setBlobUrl] = useState<string>('');
+  const [isLoadingFile, setIsLoadingFile] = useState<boolean>(false);
+  const [fileLoadError, setFileLoadError] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    let createdObjectUrl = '';
+
+    async function loadFile() {
+      if (!currentFile?.fileId) {
+        setBlobUrl('');
+        setFileLoadError('Missing file identifier.');
+        return;
+      }
+
+      setIsLoadingFile(true);
+      setFileLoadError('');
+      setBlobUrl('');
+
+      try {
+        const res = await api.fetch(`/scripts/files/${currentFile.fileId}/view`);
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `Failed to load script (HTTP ${res.status})`);
+        }
+        const blob = await res.blob();
+        createdObjectUrl = URL.createObjectURL(blob);
+        if (active) {
+          setBlobUrl(createdObjectUrl);
+        } else {
+          URL.revokeObjectURL(createdObjectUrl);
+        }
+      } catch (err: any) {
+        if (active) {
+          setFileLoadError(err?.message || 'Unable to load script file from server.');
+        }
+      } finally {
+        if (active) {
+          setIsLoadingFile(false);
+        }
+      }
+    }
+
+    loadFile();
+
+    return () => {
+      active = false;
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [currentFile?.fileId]);
 
   if (!activeFile && !currentFile) return null;
 
@@ -480,7 +526,30 @@ export const ScriptViewerModal: React.FC<ScriptViewerModalProps> = ({
           )}
 
           {/* The Document Viewer */}
-          {isImage ? (
+          {isLoadingFile ? (
+            <div style={{ color: '#94A3B8', fontSize: '0.95rem', fontWeight: 600 }}>
+              Loading script preview...
+            </div>
+          ) : fileLoadError ? (
+            <div
+              style={{
+                maxWidth: '480px',
+                padding: '24px 28px',
+                borderRadius: '12px',
+                background: 'rgba(127, 29, 29, 0.25)',
+                border: '1px solid rgba(248, 113, 113, 0.45)',
+                color: '#FECACA',
+                textAlign: 'center'
+              }}
+            >
+              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#FEF2F2', marginBottom: '8px' }}>
+                Script File Unavailable
+              </div>
+              <div style={{ fontSize: '0.88rem', lineHeight: '1.5' }}>
+                {fileLoadError}
+              </div>
+            </div>
+          ) : isImage ? (
             <div
               style={{
                 width: '100%',
@@ -492,31 +561,35 @@ export const ScriptViewerModal: React.FC<ScriptViewerModalProps> = ({
                 overflow: 'auto'
               }}
             >
-              <img
-                src={fileUrl}
-                alt={fileName}
-                style={{
-                  maxWidth: '100%',
-                  maxHeight: '100%',
-                  objectFit: 'contain',
-                  borderRadius: '6px',
-                  boxShadow: '0 20px 45px rgba(0, 0, 0, 0.6)',
-                  userSelect: 'none'
-                }}
-                onContextMenu={(e) => e.preventDefault()}
-              />
+              {blobUrl && (
+                <img
+                  src={blobUrl}
+                  alt={fileName}
+                  style={{
+                    maxWidth: '100%',
+                    maxHeight: '100%',
+                    objectFit: 'contain',
+                    borderRadius: '6px',
+                    boxShadow: '0 20px 45px rgba(0, 0, 0, 0.6)',
+                    userSelect: 'none'
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                />
+              )}
             </div>
           ) : (
-            <iframe
-              src={`${fileUrl}#toolbar=0&navpanes=0`}
-              title={fileName}
-              style={{
-                width: '100%',
-                height: '100%',
-                border: 'none',
-                background: '#FFFFFF'
-              }}
-            />
+            blobUrl && (
+              <iframe
+                src={`${blobUrl}#toolbar=0&navpanes=0`}
+                title={fileName}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  border: 'none',
+                  background: '#FFFFFF'
+                }}
+              />
+            )
           )}
         </div>
 

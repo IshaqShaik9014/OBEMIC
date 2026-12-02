@@ -92,6 +92,29 @@ export class ScriptStorageService {
   }
 
   /**
+   * Resolves the first existing disk path for a script file across storagePath and relative fallbacks
+   */
+  public async resolveExistingPath(storagePath: string, bundleId: string, relativePath: string): Promise<string | null> {
+    const cleanRelative = this.sanitizeRelativePath(relativePath);
+    const candidates = [
+      storagePath,
+      path.join(this.baseDir, bundleId, cleanRelative),
+      path.resolve(__dirname, '../../../storage/scripts', bundleId, cleanRelative)
+    ];
+
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      try {
+        await fs.access(candidate);
+        return candidate;
+      } catch {
+        // Try next candidate
+      }
+    }
+    return null;
+  }
+
+  /**
    * Extracts a ZIP archive directly into the bundle directory and returns all extracted file entries
    */
   public async extractZipArchive(
@@ -101,10 +124,7 @@ export class ScriptStorageService {
     const bundleDir = this.getBundleDirectory(bundleId);
     await fs.mkdir(bundleDir, { recursive: true });
 
-    // Use native AdmZip for cross-platform, synchronous reliability without shell spawning
     const zip = new AdmZip(tempZipPath);
-    zip.extractAllTo(bundleDir, true);
-
     const zipEntries = zip.getEntries();
     const extractedFiles: { fileName: string; relativePath: string; fileSize: number; mimeType: string; storagePath: string }[] = [];
 
@@ -128,10 +148,14 @@ export class ScriptStorageService {
       const cleanRelative = this.sanitizeRelativePath(rawPath);
       const fullPath = path.join(bundleDir, cleanRelative);
 
+      await fs.mkdir(path.dirname(fullPath), { recursive: true });
+      const data = entry.getData();
+      await fs.writeFile(fullPath, data);
+
       extractedFiles.push({
         fileName: path.basename(cleanRelative),
         relativePath: cleanRelative,
-        fileSize: entry.header.size,
+        fileSize: data.length || entry.header.size,
         mimeType: this.getMimeType(cleanRelative),
         storagePath: fullPath
       });

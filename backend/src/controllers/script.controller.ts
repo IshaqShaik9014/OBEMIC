@@ -299,9 +299,12 @@ export class ScriptController {
       const userRole = req.user!.role;
 
       const file = await this.scriptService.getFileForDownload(fileId as string, userId, userRole);
+      const resolved = await this.scriptService.resolveFileBinaryOrPath(file);
 
-      if (!fs.existsSync(file.storagePath)) {
-        res.status(404).json({ error: 'File not found on storage disk' });
+      if (!resolved.diskPath && !resolved.buffer) {
+        res.status(404).json({
+          error: 'Script file not found on storage disk. Please ask OBE In-charge to re-upload this script bundle.'
+        });
         return;
       }
 
@@ -310,8 +313,12 @@ export class ScriptController {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
 
-      const fileStream = fs.createReadStream(file.storagePath);
-      fileStream.pipe(res);
+      if (resolved.diskPath) {
+        const fileStream = fs.createReadStream(resolved.diskPath);
+        fileStream.pipe(res);
+      } else if (resolved.buffer) {
+        res.send(resolved.buffer);
+      }
     } catch (e: any) {
       logger.error('Error downloading script file:', e);
       res.status(403).json({ error: e.message });
