@@ -312,11 +312,11 @@ export default function FacultyDashboard() {
                     >
                       <td style={{ padding: '14px 16px' }}>
                         <span style={{ background: '#EFF6FF', color: '#2563EB', padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 700 }}>
-                          {item.bundle.subject.subjectCode}
+                          {item.bundle.subject?.subjectCode || item.bundle.department?.departmentName || 'Scripts'}
                         </span>
                       </td>
                       <td style={{ padding: '14px 16px', fontWeight: 600, color: '#0F172A', fontSize: '0.92rem' }}>
-                        {item.bundle.subject.subjectName}
+                        {item.bundle.subject?.subjectName || item.bundle.bundleName}
                       </td>
                       <td style={{ padding: '14px 16px', color: '#334155', fontSize: '0.88rem', fontWeight: 500 }}>
                         <div>{item.bundle.bundleName}</div>
@@ -373,7 +373,7 @@ export default function FacultyDashboard() {
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
                   <span style={{ background: '#EFF6FF', color: '#2563EB', padding: '3px 8px', borderRadius: '5px', fontSize: '0.8rem', fontWeight: 700 }}>
-                    {inspectScript.bundle.subject.subjectCode}
+                    {inspectScript.bundle.subject?.subjectCode || inspectScript.bundle.department?.departmentName || 'Scripts'}
                   </span>
                   <span style={{ fontSize: '0.85rem', color: '#64748B' }}>
                     {inspectScript.bundle.semesterLevel} &bull; {inspectScript.bundle.month} &bull; {inspectScript.bundle.totalFiles} files
@@ -383,7 +383,7 @@ export default function FacultyDashboard() {
                   {inspectScript.bundle.bundleName}
                 </h3>
                 <p style={{ margin: '4px 0 0 0', fontSize: '0.9rem', color: '#475569' }}>
-                  {inspectScript.bundle.subject.subjectName} &bull; Delegated by Branch Coordinator: <strong>{inspectScript.assignedBy}</strong>
+                  {inspectScript.bundle.subject ? `${inspectScript.bundle.subject.subjectName} • ` : ''}Delegated by Branch Coordinator: <strong>{inspectScript.assignedBy}</strong>
                 </p>
               </div>
               <button

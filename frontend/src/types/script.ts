@@ -78,11 +78,11 @@ export interface FacultyAssignedScript {
   bundle: {
     id: string;
     bundleName: string;
-    subject: {
+    subject?: {
       id: string;
       subjectCode: string;
       subjectName: string;
-    };
+    } | null;
     department: {
       id: string;
       departmentName: string;
