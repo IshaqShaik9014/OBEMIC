@@ -148,7 +148,8 @@ export default function AdminSetupPage() {
     const records: any[] = actualPayload?.validRecords || [];
     const nextMap: Record<string, 'REPLACE' | 'KEEP'> = { ...staffResolutions };
     for (const r of records) {
-      if (r.alreadyExists) {
+      const isExisting = Boolean(r.alreadyExists ?? (r.action === 'UPDATE' || r.action === 'UNCHANGED'));
+      if (isExisting) {
         nextMap[r.employeeId] = choice;
       }
     }
@@ -168,7 +169,9 @@ export default function AdminSetupPage() {
 
     if (activeTab === 'STAFF') {
       const records: any[] = actualPayload.validRecords || [];
-      const existingRecords = records.filter((r: any) => Boolean(r.alreadyExists));
+      const existingRecords = records.filter((r: any) =>
+        Boolean(r.alreadyExists ?? (r.action === 'UPDATE' || r.action === 'UNCHANGED'))
+      );
       const unresolvedCount = existingRecords.filter((r: any) => !staffResolutions[r.employeeId]).length;
       if (existingRecords.length > 0 && unresolvedCount > 0) {
         toast.error('Please choose "Replace with Newer" or "Keep Existing" for already-available staff first.');
@@ -189,7 +192,6 @@ export default function AdminSetupPage() {
       } else if (activeTab === 'STAFF') {
         const validIds = (actualPayload.validRecords || []).map((r: any) => r.employeeId);
         const res = await adminService.confirmStaff({
-          ...actualPayload,
           batchId: actualPayload.batchId,
           validEmployeeIds: validIds,
           existingResolution: globalStaffResolution || undefined,
@@ -530,7 +532,7 @@ export default function AdminSetupPage() {
           __isDbConflict: Boolean(r.issues?.some((i: string) => i.toLowerCase().includes('conflict') || i.toLowerCase().includes('already exists')))
         }));
         const val = validRecords.map((r: any) => {
-          const isExisting = Boolean(r.alreadyExists);
+          const isExisting = Boolean(r.alreadyExists ?? (r.action === 'UPDATE' || r.action === 'UNCHANGED'));
           const rowChoice = staffResolutions[r.employeeId];
           const standardPass = r.defaultPasswordPreview || `${r.department || 'MIC'}@${r.employeeId}`;
           return {

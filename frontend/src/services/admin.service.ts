@@ -26,12 +26,18 @@ export const adminService = {
     const formData = new FormData();
     formData.append('file', file);
     const res = await api.post('/admin/faculty/upload/preview', formData);
-    if (!res.ok) throw new Error('Preview failed');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || err.message || 'Preview failed');
+    }
     return res.json();
   },
   async confirmStaff(data: any): Promise<any> {
     const res = await api.post('/admin/faculty/upload/confirm', data);
-    if (!res.ok) throw new Error('Confirm failed');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || err.message || 'Confirm failed');
+    }
     return res.json();
   },
 

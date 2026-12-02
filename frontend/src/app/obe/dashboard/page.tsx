@@ -425,7 +425,8 @@ function ObeDashboardContent() {
     const records: any[] = staffPreviewData?.validRecords || staffPreviewData?.data?.validRecords || [];
     const nextMap: Record<string, 'REPLACE' | 'KEEP'> = { ...staffResolutions };
     for (const r of records) {
-      if (r.alreadyExists) {
+      const isExisting = Boolean(r.alreadyExists ?? (r.action === 'UPDATE' || r.action === 'UNCHANGED'));
+      if (isExisting) {
         nextMap[r.employeeId] = choice;
       }
     }
@@ -442,7 +443,9 @@ function ObeDashboardContent() {
     if (!staffPreviewData) return;
     const payload = staffPreviewData.batchId ? staffPreviewData : (staffPreviewData.data || staffPreviewData);
     const records: any[] = payload.validRecords || [];
-    const existingRecords = records.filter((r: any) => Boolean(r.alreadyExists));
+    const existingRecords = records.filter((r: any) =>
+      Boolean(r.alreadyExists ?? (r.action === 'UPDATE' || r.action === 'UNCHANGED'))
+    );
     const unresolvedCount = existingRecords.filter((r: any) => !staffResolutions[r.employeeId]).length;
 
     if (existingRecords.length > 0 && unresolvedCount > 0) {
@@ -454,7 +457,6 @@ function ObeDashboardContent() {
     try {
       const validIds = records.map((r: any) => r.employeeId);
       const res = await adminService.confirmStaff({
-        ...payload,
         batchId: payload.batchId,
         validEmployeeIds: validIds,
         existingResolution: globalStaffResolution || undefined,
@@ -1340,7 +1342,9 @@ function ObeDashboardContent() {
             {/* Preview & Confirmation Section */}
             {staffPreviewData && (() => {
               const staffRecords: any[] = staffPreviewData.validRecords || staffPreviewData.data?.validRecords || [];
-              const existingRecords = staffRecords.filter((r: any) => Boolean(r.alreadyExists));
+              const existingRecords = staffRecords.filter((r: any) =>
+                Boolean(r.alreadyExists ?? (r.action === 'UPDATE' || r.action === 'UNCHANGED'))
+              );
               const newRecordsCount = staffRecords.length - existingRecords.length;
               const unresolvedCount = existingRecords.filter((r: any) => !staffResolutions[r.employeeId]).length;
               const needsChoice = existingRecords.length > 0 && unresolvedCount > 0;
@@ -1493,7 +1497,7 @@ function ObeDashboardContent() {
                           badgeIcon = <IconShield size={13} color="#15803D" />;
                         }
 
-                        const isExisting = Boolean(r.alreadyExists);
+                        const isExisting = Boolean(r.alreadyExists ?? (r.action === 'UPDATE' || r.action === 'UNCHANGED'));
                         const rowChoice = staffResolutions[r.employeeId];
                         const standardPass = r.defaultPasswordPreview || `${r.department || 'MIC'}@${r.employeeId}`;
 

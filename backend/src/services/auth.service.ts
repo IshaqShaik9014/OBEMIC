@@ -3,6 +3,7 @@ import { UserRepository } from '../repositories/user.repository';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt.utils';
 import { UserStatus, RoleName } from '@prisma/client';
 import prisma from '../database';
+import { buildStandardStaffPassword } from '../config/branch-codes';
 
 export class AuthService {
   private userRepo = new UserRepository();
@@ -107,6 +108,22 @@ export class AuthService {
     }
 
     let isValid = await bcrypt.compare(credentials.passwordPlain, user.passwordHash);
+
+    // Upgrade legacy default 'password123' accounts on first login with their standard Branch@StaffId password
+    if (!isValid && user.mustChangePassword && user.employeeId && user.department?.departmentName) {
+      const standardPassword = buildStandardStaffPassword(user.department.departmentName, user.employeeId);
+      if (credentials.passwordPlain === standardPassword) {
+        const hasLegacyDefault = await bcrypt.compare('password123', user.passwordHash);
+        if (hasLegacyDefault) {
+          const upgradedHash = await bcrypt.hash(standardPassword, 10);
+          await prisma.user.update({
+            where: { id: user.id },
+            data: { passwordHash: upgradedHash }
+          });
+          isValid = true;
+        }
+      }
+    }
 
     // Auto-heal standard demo passwords so testing accounts remain accessible
     const demoPasswords = ['password123', 'admin123', 'obe123', 'coordinator123', 'faculty123', 'pavan@1615'];

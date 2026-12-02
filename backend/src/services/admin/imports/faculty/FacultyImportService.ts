@@ -54,6 +54,61 @@ export class FacultyImportService {
 
   public async confirm(batchId: string, adminUserId: string, options?: ConfirmOptions) {
     try {
+      // Pre-load batch and compute password hashes OUTSIDE the DB transaction lock
+      const initialBatch = await prisma.importBatch.findUnique({ where: { id: batchId } });
+      if (!initialBatch) throw new BatchNotFoundError();
+      if (initialBatch.status === ImportStatus.CONFIRMED) throw new BatchAlreadyConfirmedError();
+      if (initialBatch.status === ImportStatus.EXPIRED) throw new BatchExpiredError();
+      if (initialBatch.status !== ImportStatus.PREVIEWED) throw new BatchInvalidStateError();
+      if (new Date() >= initialBatch.expiresAt) throw new BatchExpiredError();
+
+      const prePayload: FacultyImportPayload = JSON.parse(initialBatch.details || '{}');
+      let targetRecords = prePayload.validRecords || [];
+      if (options?.validEmployeeIds && Array.isArray(options.validEmployeeIds)) {
+        targetRecords = targetRecords.filter(r => options.validEmployeeIds!.includes(r.employeeId));
+      } else if (options?.excludedEmployeeIds && Array.isArray(options.excludedEmployeeIds)) {
+        targetRecords = targetRecords.filter(r => !options.excludedEmployeeIds!.includes(r.employeeId));
+      }
+
+      const preUsers = await prisma.user.findMany({
+        select: { id: true, employeeId: true, email: true }
+      });
+      const preByEmpId = new Map<string, any>();
+      const preByEmail = new Map<string, any>();
+      for (const u of preUsers) {
+        if (u.employeeId) preByEmpId.set(u.employeeId.trim().toUpperCase(), u);
+        if (u.email) preByEmail.set(u.email.trim().toLowerCase(), u);
+      }
+
+      const recordsToHash: { record: any; standardPassword: string }[] = [];
+      for (const record of targetRecords) {
+        const empKey = (record.employeeId || '').trim().toUpperCase();
+        const emailKey = (record.email || `${record.employeeId}@mictech.ac.in`).toLowerCase().trim();
+        const existingUser = preByEmpId.get(empKey) || preByEmail.get(emailKey);
+        const resolution: ExistingStaffResolution =
+          options?.resolutionsByEmployeeId?.[record.employeeId] ||
+          options?.existingResolution ||
+          'KEEP';
+
+        if (!existingUser || resolution === 'REPLACE') {
+          const standardPassword = buildStandardStaffPassword(
+            record.canonicalDepartmentCode || record.department,
+            record.employeeId
+          );
+          recordsToHash.push({ record, standardPassword });
+        }
+      }
+
+      const hashByEmpId = new Map<string, string>();
+      const HASH_BATCH_SIZE = 25;
+      for (let i = 0; i < recordsToHash.length; i += HASH_BATCH_SIZE) {
+        const chunk = recordsToHash.slice(i, i + HASH_BATCH_SIZE);
+        const hashes = await Promise.all(chunk.map(item => bcrypt.hash(item.standardPassword, 10)));
+        chunk.forEach((item, idx) => {
+          hashByEmpId.set(item.record.employeeId, hashes[idx]);
+        });
+      }
+
       return await prisma.$transaction(async (tx) => {
         // 1. Lock on ImportBatch
         const batchList = await tx.$queryRaw<any[]>`SELECT * FROM "ImportBatch" WHERE id = ${batchId} FOR UPDATE NOWAIT`;
@@ -97,36 +152,6 @@ export class FacultyImportService {
           if (u.email) userByEmail.set(u.email.trim().toLowerCase(), u);
         }
 
-        // Pre-hash standard Branch@StaffId passwords in parallel batches for records that need creation or replacement
-        const recordsToHash: { record: any; standardPassword: string }[] = [];
-        for (const record of payload.validRecords) {
-          const empKey = (record.employeeId || '').trim().toUpperCase();
-          const emailKey = (record.email || `${record.employeeId}@mictech.ac.in`).toLowerCase().trim();
-          const existingUser = userByEmpId.get(empKey) || userByEmail.get(emailKey);
-          const resolution: ExistingStaffResolution =
-            options?.resolutionsByEmployeeId?.[record.employeeId] ||
-            options?.existingResolution ||
-            'KEEP';
-
-          if (!existingUser || resolution === 'REPLACE') {
-            const standardPassword = buildStandardStaffPassword(
-              record.canonicalDepartmentCode || record.department,
-              record.employeeId
-            );
-            recordsToHash.push({ record, standardPassword });
-          }
-        }
-
-        const hashByEmpId = new Map<string, string>();
-        const HASH_BATCH_SIZE = 25;
-        for (let i = 0; i < recordsToHash.length; i += HASH_BATCH_SIZE) {
-          const chunk = recordsToHash.slice(i, i + HASH_BATCH_SIZE);
-          const hashes = await Promise.all(chunk.map(item => bcrypt.hash(item.standardPassword, 10)));
-          chunk.forEach((item, idx) => {
-            hashByEmpId.set(item.record.employeeId, hashes[idx]);
-          });
-        }
-
         let processed = 0;
         let created = 0;
         let replaced = 0;
@@ -137,7 +162,9 @@ export class FacultyImportService {
           const userEmail = (record.email || `${record.employeeId}@mictech.ac.in`).toLowerCase().trim();
           const empKey = (record.employeeId || '').trim().toUpperCase();
 
-          const existingUser = userByEmpId.get(empKey) || userByEmail.get(userEmail);
+          const byEmp = userByEmpId.get(empKey);
+          const byEmail = userByEmail.get(userEmail);
+          const existingUser = byEmp || byEmail;
 
           if (existingUser) {
             const resolution: ExistingStaffResolution =
@@ -146,13 +173,25 @@ export class FacultyImportService {
               'KEEP';
 
             if (resolution === 'REPLACE') {
-              const newPasswordHash = hashByEmpId.get(record.employeeId)!;
+              let newPasswordHash = hashByEmpId.get(record.employeeId);
+              if (!newPasswordHash) {
+                const standardPassword = buildStandardStaffPassword(
+                  record.canonicalDepartmentCode || record.department,
+                  record.employeeId
+                );
+                newPasswordHash = await bcrypt.hash(standardPassword, 10);
+              }
+
+              // Avoid unique constraint collision if another user already owns the email or employeeId
+              const canUpdateEmail = !byEmail || byEmail.id === existingUser.id;
+              const canUpdateEmpId = !byEmp || byEmp.id === existingUser.id;
+
               await tx.user.update({
                 where: { id: existingUser.id },
                 data: {
                   name: record.facultyName || record.name || existingUser.name,
-                  employeeId: record.employeeId,
-                  email: userEmail,
+                  ...(canUpdateEmpId ? { employeeId: record.employeeId } : {}),
+                  ...(canUpdateEmail ? { email: userEmail } : {}),
                   departmentId: record.departmentId || existingUser.departmentId,
                   roleId: targetRoleId,
                   passwordHash: newPasswordHash,
@@ -176,7 +215,14 @@ export class FacultyImportService {
             }
           } else {
             // Create brand new user with Branch@StaffId standard password
-            const passwordHash = hashByEmpId.get(record.employeeId)!;
+            let passwordHash = hashByEmpId.get(record.employeeId);
+            if (!passwordHash) {
+              const standardPassword = buildStandardStaffPassword(
+                record.canonicalDepartmentCode || record.department,
+                record.employeeId
+              );
+              passwordHash = await bcrypt.hash(standardPassword, 10);
+            }
 
             const newUser = await tx.user.create({
               data: {

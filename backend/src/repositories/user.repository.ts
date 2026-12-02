@@ -3,8 +3,12 @@ import { User, UserStatus } from '@prisma/client';
 
 export class UserRepository {
   async findByEmail(email: string) {
-    return prisma.user.findUnique({
-      where: { email, isDeleted: false },
+    const cleanEmail = email.trim();
+    return prisma.user.findFirst({
+      where: {
+        email: { equals: cleanEmail, mode: 'insensitive' },
+        isDeleted: false
+      },
       include: { role: true, department: true }
     });
   }
@@ -17,8 +21,12 @@ export class UserRepository {
   }
 
   async findByEmployeeId(employeeId: string) {
-    return prisma.user.findUnique({
-      where: { employeeId, isDeleted: false },
+    const cleanId = employeeId.trim();
+    return prisma.user.findFirst({
+      where: {
+        employeeId: { equals: cleanId, mode: 'insensitive' },
+        isDeleted: false
+      },
       include: { role: true, department: true }
     });
   }
