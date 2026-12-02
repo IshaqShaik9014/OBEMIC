@@ -814,9 +814,16 @@ export class ScriptService {
           where: { status: { not: ScriptAssignmentStatus.REVOKED } },
           include: {
             faculty: {
-              select: { id: true, name: true, email: true, employeeId: true }
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                employeeId: true,
+                role: { select: { roleName: true } }
+              }
             }
-          }
+          },
+          orderBy: { assignedAt: 'desc' }
         },
         _count: {
           select: { files: true }
@@ -825,10 +832,38 @@ export class ScriptService {
       orderBy: { createdAt: 'desc' }
     });
 
-    return bundles.map((b) => ({
-      ...b,
-      totalSizeBytes: b.totalSizeBytes.toString()
-    }));
+    return bundles.map((b) => {
+      const branchCoordinatorAssignment = b.assignments.find(
+        (a) => a.faculty?.role?.roleName === 'COORDINATOR' || a.faculty?.role?.roleName === 'ADMIN'
+      );
+      const subjectCoordinatorAssignment = b.assignments.find(
+        (a) => a.faculty?.role?.roleName === 'FACULTY'
+      );
+
+      return {
+        ...b,
+        totalSizeBytes: b.totalSizeBytes.toString(),
+        branchCoordinatorAssignment: branchCoordinatorAssignment
+          ? {
+              id: branchCoordinatorAssignment.id,
+              coordinatorName: branchCoordinatorAssignment.faculty.name,
+              assignedAt: branchCoordinatorAssignment.assignedAt
+            }
+          : null,
+        subjectCoordinatorAssignment: subjectCoordinatorAssignment
+          ? {
+              id: subjectCoordinatorAssignment.id,
+              facultyId: subjectCoordinatorAssignment.faculty.id,
+              facultyName: subjectCoordinatorAssignment.faculty.name,
+              facultyEmail: subjectCoordinatorAssignment.faculty.email,
+              visibleFrom: subjectCoordinatorAssignment.visibleFrom,
+              visibleUntil: subjectCoordinatorAssignment.visibleUntil,
+              status: subjectCoordinatorAssignment.status,
+              notes: subjectCoordinatorAssignment.notes
+            }
+          : null
+      };
+    });
   }
 
   /**
@@ -1107,9 +1142,9 @@ export class ScriptService {
             try {
               const buffer = await fs.readFile(f.storagePath);
               await prisma.$executeRawUnsafe(
-                `INSERT INTO "ScriptFileBlob" ("fileId", "content") VALUES ($1, $2) ON CONFLICT ("fileId") DO NOTHING`,
+                `INSERT INTO "ScriptFileBlob" ("fileId", "content") VALUES ($1, decode($2, 'base64')) ON CONFLICT ("fileId") DO NOTHING`,
                 f.id,
-                buffer
+                buffer.toString('base64')
               );
             } catch (err: any) {
               logger.warn(`Failed persisting blob for file ${f.id}: ${err?.message || err}`);
